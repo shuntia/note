@@ -23,12 +23,19 @@ const path = require('node:path')
 const { pauseOthers } = require('./media')
 const { normalizeServerUrl, resolveServerUrl } = require('./server-url')
 const { LAUNCHER_HEIGHT, centerTop, clampZoom, cornerBounds, launcherHeight, micSettingsUrl, ringInfo, spellLanguages } = require('./shell')
-const { CHECK_EVERY_MS, RELEASES_URL, updateMode } = require('./updates')
+const { CHECK_EVERY_MS, QUIET_RELAUNCH_MS, RELEASES_URL, followsNightly, installsQuietly, updateMode } = require('./updates')
+const { onWayland, waylandSwitches } = require('./wayland')
 
 const BAKED_URL = require('./package.json').noteUrl
 const ICONS = path.join(__dirname, 'icons')
 const BACKGROUND = '#f0e8de'
 const dev = process.argv.includes('--dev')
+const wayland = onWayland({ platform: process.platform, env: process.env, argv: process.argv })
+
+if (wayland) {
+  const existingFeatures = app.commandLine.getSwitchValue('enable-features')
+  for (const sw of waylandSwitches({ env: process.env, existingFeatures })) app.commandLine.appendSwitch(...sw)
+}
 
 let server = null
 let appUrl = null
@@ -199,9 +206,14 @@ function autostartEntry() {
   ].join('\n')
 }
 
+// Windows matches the entry by its arguments, so they are passed when reading too; the
+// Windows-only answer also counts an entry switched off in Task Manager as off.
+const LOGIN_ITEM = { args: ['--hidden'] }
+
 function autostartEnabled() {
   if (process.platform === 'linux') return fs.existsSync(autostartFile)
-  return app.getLoginItemSettings().openAtLogin
+  const settings = app.getLoginItemSettings(LOGIN_ITEM)
+  return process.platform === 'win32' ? settings.executableWillLaunchAtLogin : settings.openAtLogin
 }
 
 function setAutostart(on) {
@@ -214,7 +226,7 @@ function setAutostart(on) {
     }
     return
   }
-  app.setLoginItemSettings({ openAtLogin: on, args: ['--hidden'] })
+  app.setLoginItemSettings({ openAtLogin: on, ...LOGIN_ITEM })
 }
 
 // Enabled on first run; afterwards an existing Linux entry is rewritten so it
@@ -341,6 +353,7 @@ function createWindow(startHidden) {
   }
   win.on('show', tellShown)
   win.on('hide', tellShown)
+  win.on('hide', installWhenHidden)
 
   const { webContents } = win
   webContents.setWindowOpenHandler(({ url }) => {
@@ -454,12 +467,17 @@ function openPath(appPath) {
   else pendingOpen = appPath
 }
 
+// Popups keep a fixed title, the handle compositor window rules match on.
+const keepTitle = (w) => w.on('page-title-updated', (event) => event.preventDefault())
+
 const RING_SIZE = { width: 320, height: 96 }
 const RING_MARGIN = 12
 // Past the page's own ring timeout, in case the page never says the ring stopped.
 const RING_LIMIT_MS = 45_000
 
+// Wayland gives no cursor position and places windows itself, so there the primary display stands in.
 function activeArea() {
+  if (wayland) return screen.getPrimaryDisplay().workArea
   try {
     return screen.getDisplayNearestPoint(screen.getCursorScreenPoint()).workArea
   } catch {
@@ -488,7 +506,7 @@ function openRing(info) {
     fullscreenable: false,
     skipTaskbar: true,
     alwaysOnTop: true,
-    title: 'Note',
+    title: 'Note ring',
     webPreferences: {
       contextIsolation: true,
       nodeIntegration: false,
@@ -498,6 +516,7 @@ function openRing(info) {
     },
   })
   ringWin = popup
+  keepTitle(popup)
   popup.setAlwaysOnTop(true, 'pop-up-menu')
   popup.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true })
   popup.on('closed', () => {
@@ -569,7 +588,7 @@ function toggleLauncher() {
     fullscreenable: false,
     skipTaskbar: true,
     alwaysOnTop: true,
-    title: 'Note',
+    title: 'Note launcher',
     ...glass,
     webPreferences: {
       contextIsolation: true,
@@ -579,6 +598,7 @@ function toggleLauncher() {
       devTools: dev,
     },
   })
+  keepTitle(launcherWin)
   launcherWin.setAlwaysOnTop(true, 'pop-up-menu')
   launcherWin.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true })
   launcherWin.on('blur', hideLauncher)
@@ -649,7 +669,7 @@ function openWidget() {
     fullscreenable: false,
     skipTaskbar: true,
     alwaysOnTop: true,
-    title: 'Note',
+    title: 'Note timer',
     webPreferences: {
       contextIsolation: true,
       nodeIntegration: false,
@@ -658,6 +678,7 @@ function openWidget() {
       devTools: dev,
     },
   })
+  keepTitle(widgetWin)
   widgetWin.setAlwaysOnTop(true, 'floating')
   widgetWin.setVisibleOnAllWorkspaces(true)
   widgetWin.on('moved', () => {
@@ -900,8 +921,16 @@ function resumed() {
   }
 }
 
-const updates = updateMode({ platform: process.platform, packaged: app.isPackaged, dev, env: process.env })
-const nightlyOn = () => readJson(configPath()).nightly === true
+function packageType() {
+  try {
+    return fs.readFileSync(path.join(process.resourcesPath, 'package-type'), 'utf8').trim()
+  } catch {
+    return null
+  }
+}
+
+const updates = updateMode({ platform: process.platform, packaged: app.isPackaged, dev, env: process.env, packageType: packageType() })
+const nightlyOn = () => followsNightly(readJson(configPath()).nightly, app.getVersion())
 
 function startUpdates() {
   if (updates !== 'self') return
@@ -918,6 +947,7 @@ function startUpdates() {
     updateReady = true
     Menu.setApplicationMenu(appMenu())
     refreshTray()
+    installWhenHidden()
   })
   checkUpdates()
   setInterval(checkUpdates, CHECK_EVERY_MS)
@@ -934,6 +964,23 @@ function setNightly(on) {
   checkUpdates()
   Menu.setApplicationMenu(appMenu())
   refreshTray()
+}
+
+const HIDDEN_GRACE_MS = 5000
+let hiddenInstall = null
+
+// Where installing is quick and silent, a ready update goes in while the window is closed and
+// nothing is in use, and the app comes back to the tray.
+function installWhenHidden() {
+  if (!updateReady || !installsQuietly({ platform: process.platform, env: process.env })) return
+  clearTimeout(hiddenInstall)
+  hiddenInstall = setTimeout(() => {
+    const busy = !win || win.isVisible() || callHold || ringWin || widgetWin || launcherWin?.isVisible() || setupWin
+    if (busy) return
+    writeState({ quietUpdateAt: Date.now() })
+    quitting = true
+    updater?.quitAndInstall(true, true)
+  }, HIDDEN_GRACE_MS)
 }
 
 function installUpdate() {
@@ -1052,8 +1099,10 @@ if (!app.requestSingleInstanceLock()) {
 } else {
   // Windows shows an app's notifications only under the id its installer gave the shortcut.
   if (process.platform === 'win32') app.setAppUserModelId('net.shuntia.note')
+  // `--launcher` is the way in where the shortcut cannot be global: a compositor binding runs it.
   app.on('second-instance', (_e, argv) => {
-    if (!argv.includes('--hidden')) showWindow()
+    if (argv.includes('--launcher')) toggleLauncher()
+    else if (!argv.includes('--hidden')) showWindow()
   })
   app.on('before-quit', () => {
     quitting = true
@@ -1066,7 +1115,13 @@ if (!app.requestSingleInstanceLock()) {
   app.on('window-all-closed', () => {})
 
   app.whenReady().then(() => {
+    const launcher = process.argv.includes('--launcher')
+    const { quietUpdateAt } = readState()
+    const afterQuietUpdate = Number.isFinite(quietUpdateAt) && Date.now() - quietUpdateAt < QUIET_RELAUNCH_MS
+    if (quietUpdateAt) writeState({ quietUpdateAt: null })
     const startHidden =
+      launcher ||
+      afterQuietUpdate ||
       process.argv.includes('--hidden') ||
       (process.platform === 'darwin' && app.getLoginItemSettings().wasOpenedAtLogin)
     lang = pickLang(readState().lang || app.getLocale())
@@ -1085,7 +1140,8 @@ if (!app.requestSingleInstanceLock()) {
     startUpdates()
     if (appUrl) {
       createWindow(startHidden)
-    } else if (!startHidden) {
+      if (launcher) toggleLauncher()
+    } else if (!startHidden || launcher) {
       openSetup()
     }
   })

@@ -1,0 +1,57 @@
+# Builds the desktop app from the repository's main branch, with its own Electron.
+# NOTE_URL=https://note.example.com makepkg -si bakes in a server address.
+# The build is stamped as the nightly of its commit and marked as a pacman package,
+# so the app then updates itself from the GitHub releases (pkexec pacman -U).
+pkgname=note-desktop
+pkgver=0.1.0_nightly.000000000000
+pkgrel=1
+pkgdesc='Desktop app for the Note daily planning server'
+arch=('x86_64' 'aarch64')
+url='https://github.com/shuntia/note'
+license=('MIT')
+depends=('gtk3' 'nss' 'alsa-lib' 'libxss' 'libsecret' 'glib2' 'hicolor-icon-theme' 'xdg-utils')
+makedepends=('git' 'nodejs' 'pnpm' 'jq')
+optdepends=(
+  'polkit: installing updates in the background (needs a running polkit agent)'
+  'xdg-desktop-portal: global launcher shortcut on Wayland'
+  'libappindicator-gtk3: tray icon on desktops without StatusNotifier support'
+  'fcitx5-im: Japanese input'
+)
+options=('!strip' '!debug')
+install=note-desktop.install
+source=("$pkgname::git+$url.git"
+        'note-desktop.desktop')
+sha256sums=('SKIP' 'SKIP')
+
+_stamp() {
+  TZ=UTC git -C "$srcdir/$pkgname" log -1 --format=%cd --date=format-local:%Y%m%d%H%M
+}
+
+pkgver() {
+  printf '%s_nightly.%s' "$(jq -r .version "$pkgname/desktop/package.json")" "$(_stamp)"
+}
+
+build() {
+  cd "$pkgname/desktop"
+  local version
+  version="$(jq -r .version package.json)-nightly.$(_stamp)"
+  jq --arg v "$version" '.version = $v' package.json > package.json.new && mv package.json.new package.json
+  pnpm install --frozen-lockfile
+  local extra=()
+  [[ -n $NOTE_URL ]] && extra+=("-c.extraMetadata.noteUrl=$NOTE_URL")
+  pnpm exec electron-builder --linux --dir --publish never "${extra[@]}"
+}
+
+# The layout matches the release's own pacman package, /opt/Note with /usr/bin/note-desktop
+# linked by the install script, so either can upgrade the other.
+package() {
+  cd "$pkgname"
+  install -d "$pkgdir/opt/Note"
+  cp -a desktop/dist/linux*-unpacked/. "$pkgdir/opt/Note/"
+  printf pacman > "$pkgdir/opt/Note/resources/package-type"
+  install -Dm644 "$srcdir/note-desktop.desktop" "$pkgdir/usr/share/applications/$pkgname.desktop"
+  for f in desktop/icons/*x*.png; do
+    install -Dm644 "$f" "$pkgdir/usr/share/icons/hicolor/$(basename "$f" .png)/apps/$pkgname.png"
+  done
+  install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}

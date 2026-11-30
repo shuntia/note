@@ -13,7 +13,7 @@
     "start": "electron .",
     "dev": "electron . --dev --url=http://localhost:5173",
     "test": "node --test",
-    "dist": "electron-builder --linux AppImage deb"
+    "dist": "electron-builder --linux AppImage deb pacman"
   },
   "dependencies": {
     "electron-updater": "^6.8.9"
@@ -25,16 +25,21 @@
   "build": {
     "appId": "net.shuntia.note",
     "productName": "Note",
-    "files": ["main.js", "media.js", "preload.js", "server-url.js", "updates.js", "setup.html", "setup-preload.js", "offline.html", "widget.html", "widget-preload.js", "ring.html", "ring-preload.js", "launcher-preload.js", "shell.js", "icons/**"],
+    "files": ["main.js", "media.js", "preload.js", "server-url.js", "updates.js", "setup.html", "setup-preload.js", "offline.html", "widget.html", "widget-preload.js", "ring.html", "ring-preload.js", "launcher-preload.js", "shell.js", "wayland.js", "icons/**"],
     "directories": { "output": "dist" },
     "publish": { "provider": "github", "owner": "shuntia", "repo": "note" },
     "linux": {
-      "target": ["AppImage", "deb"],
+      "target": ["AppImage", "deb", "pacman"],
       "icon": "icons",
       "category": "Office",
-      "executableName": "note-desktop"
+      "executableName": "note-desktop",
+      "desktop": {
+        "entry": { "StartupWMClass": "note-desktop", "Actions": "launcher;" },
+        "desktopActions": { "launcher": { "Name": "Ask Note", "Exec": "/opt/Note/note-desktop --launcher" } }
+      }
     },
     "deb": { "maintainer": "shuntia <shuntia@shuntia.net>" },
+    "pacman": { "depends": ["gtk3", "nss", "alsa-lib", "libxss", "libsecret", "xdg-utils"] },
     "mac": {
       "target": ["dmg", "zip"],
       "icon": "icons/512x512.png",

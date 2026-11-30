@@ -1,0 +1,14 @@
+[Desktop Entry]
+Type=Application
+Name=Note
+Comment=Desktop wrapper for the Note daily planning app
+Exec=/opt/Note/note-desktop %U
+Icon=note-desktop
+Categories=Office;
+StartupWMClass=note-desktop
+Terminal=false
+Actions=launcher;
+
+[Desktop Action launcher]
+Name=Ask Note
+Exec=/opt/Note/note-desktop --launcher
