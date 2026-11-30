@@ -113,8 +113,9 @@ pub struct LiveKitMedia {
 }
 
 impl LiveKitMedia {
-    /// Connects and publishes the bot's track. The user's audio is picked up whenever it appears; a user
-    /// who has not joined within `wait` ends the media with `Gone::Failed`.
+    /// Connects and publishes the bot's track as a microphone, the only kind of audio Element Call plays.
+    /// The user's audio is picked up whenever it appears; a user who has not joined within `wait` ends the
+    /// media with `Gone::Failed`.
     /// Needs the process's rustls provider installed, since the build links two.
     pub async fn join(url: &str, jwt: &str, who: &Who, wait: Duration) -> Result<LiveKitMedia> {
         let (room, events) = match tokio::time::timeout(CONNECT_WAIT, Room::connect(url, jwt, RoomOptions::default())).await {
@@ -131,7 +132,8 @@ impl LiveKitMedia {
         let options = AudioSourceOptions { echo_cancellation: false, noise_suppression: false, auto_gain_control: false };
         let source = NativeAudioSource::new(options, OUT_RATE, 1, 100);
         let track = LocalAudioTrack::create_audio_track("note", RtcAudioSource::Native(source.clone()));
-        if let Err(e) = room.local_participant().publish_track(LocalTrack::Audio(track), TrackPublishOptions::default()).await {
+        let publish = TrackPublishOptions { source: TrackSource::Microphone, ..TrackPublishOptions::default() };
+        if let Err(e) = room.local_participant().publish_track(LocalTrack::Audio(track), publish).await {
             eprintln!("voice: publishing the bot's track failed: {e}");
             close(&room).await;
             return Err(anyhow::Error::from(e).context("publishing the bot's track"));
