@@ -110,6 +110,9 @@ export type WidgetClock = {
   onBreak: boolean
   prefer: CounterMode
   pausedAt: number | null
+  // Each phase's length, so the widget turns the phase itself while the app is not looking.
+  workSec: number | null
+  breakSec: number | null
 }
 
 export function widgetClock(s: FocusSession, prefer: CounterMode): WidgetClock {
@@ -121,5 +124,7 @@ export function widgetClock(s: FocusSession, prefer: CounterMode): WidgetClock {
     onBreak: pomodoro && s.phase === 'break',
     prefer,
     pausedAt: pausedAt(s),
+    workSec: pomodoro && s.work_min !== null ? s.work_min * 60 : null,
+    breakSec: pomodoro && s.break_min !== null ? s.break_min * 60 : null,
   }
 }

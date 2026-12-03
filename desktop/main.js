@@ -644,7 +644,7 @@ ipcMain.on('launcher:open', (event, conversationId) => {
   if (Number.isSafeInteger(conversationId) && conversationId > 0) openPath(`chat/${conversationId}`)
 })
 
-const WIDGET_SIZE = { width: 180, height: 64 }
+const WIDGET_SIZE = { width: 124, height: 124 }
 
 function widgetPosition() {
   const saved = readState().widget

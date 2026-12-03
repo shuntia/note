@@ -25,10 +25,10 @@ test('the widget clock times a pomodoro by its phase and a plain session by its 
     phase_started_at: '2026-09-30T12:25:00Z', phase_paused_ms: 1000, planned_min: null,
   })
   expect(widgetClock(pomodoro, 'elapsed')).toEqual({
-    start: at('2026-09-30T12:25:01Z'), total: 300, pomodoro: true, onBreak: true, prefer: 'elapsed', pausedAt: null,
+    start: at('2026-09-30T12:25:01Z'), total: 300, pomodoro: true, onBreak: true, prefer: 'elapsed', pausedAt: null, workSec: 1500, breakSec: 300,
   })
   const plain = started('2026-09-30T12:00:00Z', { mode: 'single', planned_min: 30, paused_ms: 2000, paused_at: '2026-09-30T12:10:00Z' })
   expect(widgetClock(plain, 'remaining')).toEqual({
-    start: at('2026-09-30T12:00:02Z'), total: 1800, pomodoro: false, onBreak: false, prefer: 'remaining', pausedAt: at('2026-09-30T12:10:00Z'),
+    start: at('2026-09-30T12:00:02Z'), total: 1800, pomodoro: false, onBreak: false, prefer: 'remaining', pausedAt: at('2026-09-30T12:10:00Z'), workSec: null, breakSec: null,
   })
 })

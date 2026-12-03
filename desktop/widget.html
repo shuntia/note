@@ -5,47 +5,86 @@
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
 <title>Note</title>
 <style>
-  :root { --fg: #f0e8de; --pill: rgba(30, 42, 50, 0.42); --rest: #8fc1a9; --over: #e8871e; }
+  :root { --fg: #f0e8de; --disc: rgba(30, 42, 50, 0.42); --track: rgba(240, 232, 222, 0.18); --sun: oklch(86% 0.18 84); --rest: oklch(76% 0.15 150); --over: #e8871e; }
   html, body { height: 100%; margin: 0; background: transparent; overflow: hidden; }
-  body { display: grid; place-items: center; font: 600 22px/1 system-ui, sans-serif; user-select: none; -webkit-app-region: drag; }
-  .pill {
-    position: relative; display: flex; align-items: center; gap: 8px; padding: 8px 16px; border-radius: 999px;
-    background: var(--pill); color: var(--fg); font-variant-numeric: tabular-nums; letter-spacing: 0.02em;
+  body { display: grid; place-items: center; font: 600 19px/1 system-ui, sans-serif; user-select: none; -webkit-app-region: drag; }
+  .face {
+    position: relative; width: 108px; height: 108px; border-radius: 50%; background: var(--disc); color: var(--fg);
+    display: grid; place-items: center; font-variant-numeric: tabular-nums; letter-spacing: 0.02em;
     opacity: 0.5; transition: opacity 300ms ease;
   }
-  body:hover .pill { opacity: 0.92; }
-  .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--fg); opacity: 0.7; }
-  .rest .dot { background: var(--rest); opacity: 1; }
-  .over #time { color: var(--over); }
-  .paused #time { opacity: 0.55; }
+  body:hover .face { opacity: 0.92; }
+  svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
+  circle { fill: none; stroke-width: 6; stroke-linecap: round; }
+  #track { stroke: var(--track); }
+  #fill { stroke: var(--sun); transition: stroke 700ms ease; }
+  .rest #fill { stroke: var(--rest); }
+  .over #fill, .over #time { stroke: var(--over); color: var(--over); }
+  .paused #time, .paused #fill { opacity: 0.55; }
   button {
-    -webkit-app-region: no-drag; position: absolute; top: -4px; right: -4px; width: 16px; height: 16px; padding: 0;
-    border: 0; border-radius: 50%; background: var(--pill); color: var(--fg); font: 11px/16px system-ui; cursor: pointer;
+    -webkit-app-region: no-drag; position: absolute; top: 2px; right: 2px; width: 16px; height: 16px; padding: 0;
+    border: 0; border-radius: 50%; background: var(--disc); color: var(--fg); font: 11px/16px system-ui; cursor: pointer;
     opacity: 0; transition: opacity 200ms ease;
   }
   body:hover button { opacity: 1; }
 </style>
 </head>
 <body>
-<div class="pill" id="pill"><i class="dot"></i><span id="time"></span><button id="close" aria-label="Close">×</button></div>
+<div class="face" id="face">
+  <svg viewBox="0 0 108 108" aria-hidden="true">
+    <g transform="rotate(150 54 54)">
+      <circle id="track" cx="54" cy="54" r="46" />
+      <circle id="fill" cx="54" cy="54" r="46" />
+    </g>
+  </svg>
+  <span id="time"></span>
+  <button id="close" aria-label="Close">×</button>
+</div>
 <script>
-  const pill = document.getElementById('pill')
+  const face = document.getElementById('face')
   const time = document.getElementById('time')
+  const fill = document.getElementById('fill')
+  const C = 2 * Math.PI * 46
+  const SPAN = C * (240 / 360)
+  document.getElementById('track').setAttribute('stroke-dasharray', `${SPAN} ${C}`)
   let clock = null
 
   const fmt = (sec) => `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, '0')}`
 
+  // A pomodoro phase that has run out turns over here, without waiting for the app to say so.
+  function phase(now) {
+    let { start, total, onBreak } = clock
+    if (clock.pomodoro && clock.pausedAt === null && clock.workSec && clock.breakSec) {
+      while (total && now - start >= total * 1000) {
+        start += total * 1000
+        onBreak = !onBreak
+        total = onBreak ? clock.breakSec : clock.workSec
+      }
+    }
+    return { start, total, onBreak }
+  }
+
+  // Work fills the arc; a break drains it from the far end, as on the main face.
+  function arc(frac, drain) {
+    const len = SPAN * (drain ? 1 - frac : frac)
+    fill.setAttribute('stroke-dasharray', `${len} ${C}`)
+    fill.setAttribute('stroke-dashoffset', drain ? String(-(SPAN - len)) : '0')
+    fill.style.visibility = len > 1 ? 'visible' : 'hidden'
+  }
+
   function paint() {
     if (!clock) return
-    const elapsed = Math.max(0, Math.floor(((clock.pausedAt ?? Date.now()) - clock.start) / 1000))
-    const { total } = clock
+    const now = clock.pausedAt ?? Date.now()
+    const { start, total, onBreak } = phase(now)
+    const elapsed = Math.max(0, Math.floor((now - start) / 1000))
     const over = !clock.pomodoro && total !== null && elapsed > total
     let shown = elapsed
     if (total !== null && clock.pomodoro) shown = Math.max(0, total - elapsed)
     else if (over) shown = elapsed - total
     else if (total !== null && clock.prefer === 'remaining') shown = total - elapsed
     time.textContent = fmt(shown)
-    pill.className = ['pill', clock.onBreak && 'rest', over && 'over', clock.pausedAt !== null && 'paused'].filter(Boolean).join(' ')
+    arc(total ? Math.min(1, (now - start) / (total * 1000)) : 0, onBreak)
+    face.className = ['face', onBreak && 'rest', over && 'over', clock.pausedAt !== null && 'paused'].filter(Boolean).join(' ')
   }
 
   window.noteWidget.onClock((next) => {
