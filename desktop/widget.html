@@ -6,20 +6,36 @@
 <title>Note</title>
 <style>
   :root {
-    --fg: #f0e8de; --dim: rgba(240, 232, 222, 0.6); --disc: rgba(30, 42, 50, 0.42); --strip: rgba(30, 42, 50, 0.86);
+    --fg: #f0e8de; --dim: rgba(240, 232, 222, 0.62); --ground: rgba(30, 42, 50, 0.42); --ground-wide: rgba(30, 42, 50, 0.88);
     --track: rgba(240, 232, 222, 0.18); --sun: oklch(86% 0.18 84); --rest: oklch(76% 0.15 150); --over: #e8871e;
-    --peek: 200px; --reach: 314px;
+    --stop: oklch(62% 0.13 28 / 0.55);
+    --ease: cubic-bezier(0.22, 1, 0.36, 1);
+    /* How much of the 504px strip stays clipped away from its far end in each stage. */
+    --hide: 396px;
   }
   html, body { height: 100%; margin: 0; background: transparent; overflow: hidden; }
-  body { position: relative; font: 600 19px/1 system-ui, sans-serif; color: var(--fg); user-select: none; }
-  .face {
-    position: absolute; top: 8px; right: 8px; width: 108px; height: 108px; border-radius: 50%; background: var(--disc);
-    display: grid; place-items: center; font-variant-numeric: tabular-nums; letter-spacing: 0.02em;
-    opacity: 0.5; transition: opacity 300ms ease; cursor: pointer; touch-action: none;
+  body { font: 600 19px/1 system-ui, sans-serif; color: var(--fg); user-select: none; }
+  .widget { position: absolute; inset: 8px; opacity: 0.5; transition: opacity 300ms ease; }
+  .wide .widget { opacity: 0.94; }
+  .wide { --hide: 200px; }
+  .reach { --hide: 0px; }
+
+  /* One stadium: clipped to the disc's circle at rest, opened toward the screen's middle. */
+  .strip {
+    position: absolute; inset: 0; border-radius: 54px; background: var(--ground);
+    clip-path: inset(0 0 0 var(--hide) round 54px);
+    transition: clip-path 380ms var(--ease), background-color 300ms ease;
+    will-change: clip-path;
   }
-  .side-right .face { right: auto; left: 8px; }
-  body:hover .face, .wide .face { opacity: 0.92; }
-  .wide .face { background: var(--strip); }
+  .side-right .strip { clip-path: inset(0 var(--hide) 0 0 round 54px); }
+  .wide .strip { background: var(--ground-wide); }
+
+  .face {
+    position: absolute; top: 0; right: 0; width: 108px; height: 108px; border-radius: 50%;
+    display: grid; place-items: center; font-variant-numeric: tabular-nums; letter-spacing: 0.02em;
+    cursor: pointer; touch-action: none;
+  }
+  .side-right .face { right: auto; left: 0; }
   .face svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; pointer-events: none; }
   circle { fill: none; stroke-width: 6; stroke-linecap: round; }
   #track { stroke: var(--track); }
@@ -28,57 +44,61 @@
   .over #fill, .over #time { stroke: var(--over); color: var(--over); }
   .paused #time, .paused #fill { opacity: 0.55; }
 
-  .strip {
-    position: absolute; top: 22px; right: 62px; height: 80px; width: 0; box-sizing: border-box;
-    border-radius: 40px; background: var(--strip); overflow: hidden; opacity: 0;
-    display: flex; flex-direction: row-reverse; align-items: center; gap: 6px; padding: 0 60px 0 16px;
-    transition: width 260ms cubic-bezier(0.2, 0.8, 0.2, 1), opacity 160ms ease;
-  }
-  .side-right .strip { right: auto; left: 62px; flex-direction: row; padding: 0 16px 0 60px; }
-  .wide .strip { width: var(--peek); opacity: 1; }
-  .reach .strip { width: var(--reach); }
-  .info { flex: 1; min-width: 0; display: grid; gap: 5px; }
-  .info > div { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  #title { font-size: 14px; }
+  .info, .details, .cap { position: absolute; top: 0; bottom: 0; display: flex; flex-direction: column; justify-content: center; }
+  .info { right: 118px; width: 150px; gap: 7px; }
+  .side-right .info { right: auto; left: 118px; }
+  .details { left: 86px; width: 132px; gap: 8px; }
+  .side-right .details { left: auto; right: 86px; }
+  .info > div, .details > div { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #title { font-size: 15px; }
   .sub { font: 500 12px/1.2 system-ui, sans-serif; color: var(--dim); font-variant-numeric: tabular-nums; }
-  #status:empty, #more:empty { display: none; }
-  #more { display: none; }
-  .reach #more:not(:empty) { display: block; }
-  .controls { display: none; gap: 2px; animation: rise 200ms ease both; }
-  @keyframes rise { from { opacity: 0; } }
-  .side-right .controls { flex-direction: row-reverse; }
-  .reach .controls { display: flex; }
-  button {
-    width: 28px; height: 28px; padding: 0; border: 0; border-radius: 50%; background: transparent; color: var(--fg);
+  .sub:empty { display: none; }
+  .details, .cap { opacity: 0; transition: opacity 220ms ease; }
+  .reach .details, .reach .cap { opacity: 1; transition-delay: 120ms; }
+
+  .cap {
+    left: 0; width: 78px; align-items: center; padding-right: 6px; box-sizing: border-box;
+    border: 0; background: var(--stop); color: var(--fg); cursor: pointer; font: inherit;
+  }
+  .side-right .cap { left: auto; right: 0; padding: 0 0 0 6px; }
+  .cap:hover { background: oklch(62% 0.15 28 / 0.8); }
+  .cap svg { width: 16px; height: 16px; stroke: currentColor; stroke-width: 2.2; stroke-linecap: round; fill: none; }
+
+  .controls { display: flex; gap: 4px; }
+  .controls button {
+    width: 30px; height: 30px; padding: 0; border: 0; border-radius: 50%; background: rgba(240, 232, 222, 0.1); color: var(--fg);
     display: grid; place-items: center; cursor: pointer;
   }
-  button:hover { background: rgba(240, 232, 222, 0.14); }
-  button[hidden] { display: none; }
-  button svg { width: 14px; height: 14px; fill: currentColor; }
+  .controls button:hover { background: rgba(240, 232, 222, 0.2); }
+  .controls button[hidden] { display: none; }
+  .controls svg { width: 13px; height: 13px; fill: currentColor; }
 </style>
 </head>
-<body class="side-left">
-<div class="strip" id="strip">
+<body>
+<div class="widget">
+  <div class="strip">
+  <button class="cap" id="stop"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 3.5l9 9M12.5 3.5l-9 9" /></svg></button>
+  <div class="details">
+    <div class="sub" id="more"></div>
+    <div class="controls">
+      <button id="toggle"><svg viewBox="0 0 14 14" aria-hidden="true"><path id="toggle-icon" d="" /></svg></button>
+      <button id="skip" hidden><svg viewBox="0 0 14 14" aria-hidden="true"><path d="M2 2l7 5-7 5zM10 2h2v10h-2z" /></svg></button>
+    </div>
+  </div>
   <div class="info">
     <div id="title"></div>
     <div class="sub" id="status"></div>
-    <div class="sub" id="more"></div>
   </div>
-  <div class="controls">
-    <button id="toggle"><svg viewBox="0 0 14 14"><path id="toggle-icon" d="" /></svg></button>
-    <button id="skip" hidden><svg viewBox="0 0 14 14"><path d="M2 2l7 5-7 5zM10 2h2v10h-2z" /></svg></button>
-    <button id="open"><svg viewBox="0 0 14 14"><path d="M7 2h5v5l-1.8-1.8L7 8.4 5.6 7l3.2-3.2zM2 3.5h3.5V5H3.5v5.5H9V8.5h1.5V12H2z" /></svg></button>
-    <button id="close"><svg viewBox="0 0 14 14"><path d="M3 4.4L4.4 3 7 5.6 9.6 3 11 4.4 8.4 7 11 9.6 9.6 11 7 8.4 4.4 11 3 9.6 5.6 7z" /></svg></button>
   </div>
-</div>
-<div class="face" id="face">
-  <svg viewBox="0 0 108 108" aria-hidden="true">
-    <g transform="rotate(150 54 54)">
-      <circle id="track" cx="54" cy="54" r="46" />
-      <circle id="fill" cx="54" cy="54" r="46" />
-    </g>
-  </svg>
-  <span id="time"></span>
+  <div class="face" id="face">
+    <svg viewBox="0 0 108 108" aria-hidden="true">
+      <g transform="rotate(150 54 54)">
+        <circle id="track" cx="54" cy="54" r="46" />
+        <circle id="fill" cx="54" cy="54" r="46" />
+      </g>
+    </svg>
+    <span id="time"></span>
+  </div>
 </div>
 <script>
   const $ = (id) => document.getElementById(id)
@@ -89,17 +109,24 @@
   const SPAN = C * (240 / 360)
   const PLAY = 'M3 2l9 5-9 5z'
   const PAUSE = 'M3 2h3v10H3zM8 2h3v10H8z'
-  // How far from the disc's centre the pointer goes before the strip opens fully.
-  const REACH_AT = 160
+  // The disc's centre from the window's near edge, and how far past it the pointer opens the strip fully.
   const DISC_CENTRE = 62
+  const REACH_AT = 210
+  // Matches the strip's clip-path transition, so the window's shape shrinks only once the strip is shut.
+  const SHUT_MS = 400
   $('track').setAttribute('stroke-dasharray', `${SPAN} ${C}`)
   let clock = null
   let words = { lang: 'en' }
-  let side = 'left'
+  let side = location.hash === '#right' ? 'right' : 'left'
+  document.body.className = `side-${side}`
 
   const fmt = (sec) => `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, '0')}`
   const say = (key, vars = {}) => (words[key] ?? '').replace(/\{(\w+)\}/g, (_, k) => vars[k] ?? '')
   const clockTime = (ms) => new Date(ms).toLocaleTimeString(words.lang, { hour: 'numeric', minute: '2-digit' })
+
+  function setText(el, text) {
+    if (el.textContent !== text) el.textContent = text
+  }
 
   // A pomodoro phase that has run out turns over here, without waiting for the app to say so.
   function phase(now) {
@@ -108,7 +135,7 @@
       while (total && now - start >= total * 1000) {
         start += total * 1000
         onBreak = !onBreak
-        if (!onBreak && round !== null) round += 1
+        if (!onBreak && Number.isFinite(round)) round += 1
         total = onBreak ? clock.breakSec : clock.workSec
       }
     }
@@ -124,8 +151,10 @@
   }
 
   function label(button, key) {
-    button.setAttribute('aria-label', say(key))
-    button.title = say(key)
+    const text = say(key)
+    if (button.title === text) return
+    button.setAttribute('aria-label', text)
+    button.title = text
   }
 
   function paint() {
@@ -139,21 +168,25 @@
     if (total !== null && clock.pomodoro) shown = Math.max(0, total - elapsed)
     else if (over) shown = elapsed - total
     else if (total !== null && clock.prefer === 'remaining') shown = total - elapsed
-    time.textContent = fmt(shown)
+    setText(time, fmt(shown))
     arc(total ? Math.min(1, (now - start) / (total * 1000)) : 0, onBreak)
-    face.className = ['face', onBreak && 'rest', over && 'over', paused && 'paused'].filter(Boolean).join(' ')
+    const cls = ['face', onBreak && 'rest', over && 'over', paused && 'paused'].filter(Boolean).join(' ')
+    if (face.className !== cls) face.className = cls
 
-    $('title').textContent = clock.title ?? ''
+    setText($('title'), typeof clock.title === 'string' ? clock.title : '')
     let status = ''
     if (paused) status = say('widgetPaused')
     else if (total !== null && !over) status = say('widgetUntil', { t: clockTime(start + total * 1000) })
+    setText($('status'), status)
     const more = []
-    if (clock.pomodoro && round) more.push(say('widgetRound', { n: round }))
-    if (clock.sessionStart) more.push(say('widgetTotal', { t: fmt(Math.max(0, Math.floor((now - clock.sessionStart) / 1000))) }))
-    $('status').textContent = status
-    $('more').textContent = more.join(' · ')
+    if (clock.pomodoro && Number.isFinite(round)) more.push(say('widgetRound', { n: round }))
+    if (Number.isFinite(clock.sessionStart)) {
+      more.push(say('widgetTotal', { t: fmt(Math.max(0, Math.floor((now - clock.sessionStart) / 1000))) }))
+    }
+    setText($('more'), more.join(' · '))
 
-    $('toggle-icon').setAttribute('d', paused ? PLAY : PAUSE)
+    const icon = paused ? PLAY : PAUSE
+    if ($('toggle-icon').getAttribute('d') !== icon) $('toggle-icon').setAttribute('d', icon)
     label($('toggle'), paused ? 'widgetResume' : 'widgetPause')
     $('skip').hidden = !onBreak || paused
   }
@@ -161,42 +194,50 @@
   function applyWords() {
     document.documentElement.lang = words.lang
     label($('skip'), 'widgetSkipBreak')
-    label($('open'), 'show')
-    label($('close'), 'hide')
+    label($('stop'), 'widgetStop')
     paint()
   }
 
   const togglePause = () => clock && window.noteWidget.act(clock.pausedAt !== null ? 'resume' : 'pause')
 
-  // ── extending ──
+  // ── extending: the window's shape opens first, then the strip eases out inside it ──
+  let shaped = false
   let leaving = null
+  let shutting = null
   let dragging = false
 
   function extend() {
     clearTimeout(leaving)
-    if (document.body.classList.contains('wide')) return
-    window.noteWidget.wide(true)
+    clearTimeout(shutting)
+    if (!shaped) {
+      shaped = true
+      window.noteWidget.wide(true)
+    }
     document.body.classList.add('wide')
   }
 
   function retract() {
     document.body.classList.remove('wide', 'reach')
-    leaving = setTimeout(() => window.noteWidget.wide(false), 260)
+    shutting = setTimeout(() => {
+      shaped = false
+      window.noteWidget.wide(false)
+    }, SHUT_MS)
   }
 
-  document.body.addEventListener('pointerenter', extend)
+  face.addEventListener('pointerenter', extend)
   document.addEventListener('pointermove', (e) => {
-    extend()
+    if (dragging || !document.body.classList.contains('wide')) return
+    clearTimeout(leaving)
     const fromDisc = side === 'left' ? window.innerWidth - DISC_CENTRE - e.clientX : e.clientX - DISC_CENTRE
     if (fromDisc > REACH_AT) document.body.classList.add('reach')
   })
   document.documentElement.addEventListener('pointerleave', () => {
     if (dragging) return
     clearTimeout(leaving)
-    leaving = setTimeout(retract, 350)
+    leaving = setTimeout(retract, 300)
   })
 
-  // ── the disc: a click pauses, a drag moves ──
+  // ── the disc: a click pauses or resumes, a drag moves ──
   let grab = null
   face.addEventListener('pointerdown', (e) => {
     if (e.button !== 0) return
@@ -209,6 +250,7 @@
     if (!dragging && Math.hypot(e.screenX - grab.x, e.screenY - grab.y) < 4) return
     if (!dragging) {
       dragging = true
+      document.body.classList.remove('wide', 'reach')
       window.noteWidget.drag('start', grab.x, grab.y)
     }
     window.noteWidget.drag('move', e.screenX, e.screenY)
@@ -228,8 +270,7 @@
 
   $('toggle').addEventListener('click', togglePause)
   $('skip').addEventListener('click', () => window.noteWidget.act('skipBreak'))
-  $('open').addEventListener('click', () => window.noteWidget.show())
-  $('close').addEventListener('click', () => window.noteWidget.close())
+  $('stop').addEventListener('click', () => window.noteWidget.act('stop'))
 
   window.noteWidget.onClock((next) => {
     clock = next

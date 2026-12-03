@@ -85,6 +85,7 @@ const STRINGS = {
     widgetPause: 'Pause',
     widgetResume: 'Resume',
     widgetSkipBreak: 'Back to it',
+    widgetStop: 'Stop',
     widgetPaused: 'Paused',
     widgetUntil: 'until {t}',
     widgetRound: 'round {n}',
@@ -127,6 +128,7 @@ const STRINGS = {
     widgetPause: '一時停止',
     widgetResume: '再開',
     widgetSkipBreak: '休憩を終える',
+    widgetStop: '終了',
     widgetPaused: '一時停止中',
     widgetUntil: '{t}まで',
     widgetRound: '{n}周目',
@@ -660,10 +662,11 @@ ipcMain.on('launcher:open', (event, conversationId) => {
 })
 
 const WIDGET_DISC = 124
-const WIDGET_WIDE = 380
+const WIDGET_WIDE = 520
 const WIDGET_MARGIN = 24
 const WIDGET_CORNERS = ['bottom-right', 'bottom-left', 'top-right', 'top-left']
-// The disc window's own top-left; extending widens the window toward the screen's middle around it.
+// Where the disc's square sits on screen. The window always spans the strip's full length toward the
+// screen's middle, and only its shape grows, so extending never resizes or moves it.
 let widgetAt = null
 let widgetWide = false
 let widgetSide = 'left'
@@ -694,20 +697,36 @@ function facing() {
 }
 
 function widgetBounds() {
-  const width = widgetWide ? WIDGET_WIDE : WIDGET_DISC
-  const x = widgetWide && widgetSide === 'left' ? widgetAt.x - (WIDGET_WIDE - WIDGET_DISC) : widgetAt.x
-  return { x, y: widgetAt.y, width, height: WIDGET_DISC }
+  const x = widgetSide === 'left' ? widgetAt.x - (WIDGET_WIDE - WIDGET_DISC) : widgetAt.x
+  return { x, y: widgetAt.y, width: WIDGET_WIDE, height: WIDGET_DISC }
 }
 
 function placeWidget() {
   if (!widgetWin || widgetWin.isDestroyed()) return
-  widgetWin.setResizable(true)
-  widgetWin.setBounds(widgetBounds())
-  widgetWin.setResizable(false)
+  const { x, y } = widgetBounds()
+  widgetWin.setPosition(x, y)
+}
+
+// Clicks outside the shape fall through to whatever is underneath.
+function shapeWidget() {
+  if (!widgetWin || widgetWin.isDestroyed()) return
+  const disc = { x: widgetSide === 'left' ? WIDGET_WIDE - WIDGET_DISC : 0, y: 0, width: WIDGET_DISC, height: WIDGET_DISC }
+  try {
+    widgetWin.setShape([widgetWide ? { x: 0, y: 0, width: WIDGET_WIDE, height: WIDGET_DISC } : disc])
+  } catch {}
+}
+
+function turnWidget() {
+  const side = facing()
+  if (side === widgetSide) return
+  widgetSide = side
+  widgetWin?.webContents.send('widget:side', widgetSide)
+  placeWidget()
+  shapeWidget()
 }
 
 function widgetWords() {
-  const keys = ['widgetPause', 'widgetResume', 'widgetSkipBreak', 'widgetPaused', 'widgetUntil', 'widgetRound', 'widgetTotal', 'show', 'hide']
+  const keys = ['widgetPause', 'widgetResume', 'widgetSkipBreak', 'widgetStop', 'widgetPaused', 'widgetUntil', 'widgetRound', 'widgetTotal']
   return { lang, ...Object.fromEntries(keys.map((k) => [k, s(k)])) }
 }
 
@@ -716,6 +735,7 @@ function openWidget() {
   if (widgetWin) return
   widgetAt = widgetHome()
   widgetWide = false
+  widgetSide = facing()
   widgetWin = new BrowserWindow({
     ...widgetBounds(),
     show: false,
@@ -740,6 +760,7 @@ function openWidget() {
   keepTitle(widgetWin)
   widgetWin.setAlwaysOnTop(true, 'floating')
   widgetWin.setVisibleOnAllWorkspaces(true)
+  shapeWidget()
   widgetWin.on('closed', () => {
     widgetWin = null
   })
@@ -750,7 +771,7 @@ function openWidget() {
     widgetWin?.webContents.send('widget:clock', widgetClock)
   })
   widgetWin.once('ready-to-show', () => widgetWin?.showInactive())
-  widgetWin.loadFile(path.join(__dirname, 'widget.html')).catch(() => {})
+  widgetWin.loadFile(path.join(__dirname, 'widget.html'), { hash: widgetSide }).catch(() => {})
 }
 
 function closeWidget() {
@@ -865,6 +886,7 @@ ipcMain.handle('desktop:set', (event, key, on) => {
     if (widgetWin) {
       widgetAt = widgetHome()
       placeWidget()
+      turnWidget()
     }
     return shellSettings()
   }
@@ -909,20 +931,10 @@ ipcMain.on('desktop:widgetClock', (event, clock) => {
 
 const fromWidget = (event) => Boolean(widgetWin) && event.sender === widgetWin.webContents
 
-ipcMain.on('widget:close', (event) => {
-  if (fromWidget(event)) closeWidget()
-})
-
-ipcMain.on('widget:show', (event) => {
-  if (fromWidget(event)) showWindow()
-})
-
 ipcMain.on('widget:wide', (event, wide) => {
   if (!fromWidget(event) || typeof wide !== 'boolean' || wide === widgetWide) return
   widgetWide = wide
-  if (wide) widgetSide = facing()
-  widgetWin.webContents.send('widget:side', widgetSide)
-  placeWidget()
+  shapeWidget()
 })
 
 // The page drags the disc itself, since a drag region would swallow its click and hover.
@@ -936,10 +948,11 @@ ipcMain.on('widget:drag', (event, phase, x, y) => {
   } else if (phase === 'end' && widgetGrab) {
     widgetGrab = null
     writeState({ widget: widgetAt, widgetCorner: 'free' })
+    turnWidget()
   }
 })
 
-const WIDGET_ACTIONS = ['pause', 'resume', 'skipBreak']
+const WIDGET_ACTIONS = ['pause', 'resume', 'skipBreak', 'stop']
 ipcMain.on('widget:act', (event, action) => {
   if (fromWidget(event) && WIDGET_ACTIONS.includes(action)) win?.webContents.send('desktop:widgetAction', action)
 })

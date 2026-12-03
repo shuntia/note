@@ -74,6 +74,34 @@ const dropHold = makeHold<number>()
 const doneHold = makeHold<FocusSession>()
 const stopHold = makeHold<FocusSession>()
 
+// Stopping takes finishing's path: the face clears at once and the end waits out the undo window.
+export function stopSession(
+  s: FocusSession,
+  put: (s: FocusSession | null) => void,
+  changed: () => void,
+  say: (text: string, action?: ToastAction) => void,
+) {
+  const discard = quickStop(s, Date.now())
+  markEnding(s.id)
+  stopHold.start(s, () => {
+    const settled = () => {
+      markEnding(null)
+      changed()
+    }
+    api.endWorkSession(s.id, 'stopped', discard).then(settled, settled)
+  })
+  put(null)
+  changed()
+  say(t('session.stopped'), {
+    label: t('toast.undo'),
+    run: () => {
+      if (!stopHold.cancel(s)) return
+      markEnding(null)
+      put(s)
+    },
+  })
+}
+
 const clamp = (v: number) => Math.min(1, Math.max(0, v))
 
 // A size in pixels at 1440x900, read through the viewport's own scale.
@@ -907,30 +935,9 @@ export function Home({
     else pause()
   }
 
-  // Stopping takes finishing's path: the face clears at once and the end waits out
-  // the undo window.
   const stop = () => {
-    const s = session
-    if (!s || pending || hold.current) return
-    const discard = quickStop(s, Date.now())
-    markEnding(s.id)
-    stopHold.start(s, () => {
-      const settled = () => {
-        markEnding(null)
-        onChanged()
-      }
-      api.endWorkSession(s.id, 'stopped', discard).then(settled, settled)
-    })
-    setSession(null)
-    onChanged()
-    notify(t('session.stopped'), {
-      label: t('toast.undo'),
-      run: () => {
-        if (!stopHold.cancel(s)) return
-        markEnding(null)
-        setSession(s)
-      },
-    })
+    if (!session || pending || hold.current) return
+    stopSession(session, setSession, onChanged, notify)
   }
 
   const stopButton = (s: FocusSession) =>

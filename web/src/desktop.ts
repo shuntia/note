@@ -11,7 +11,7 @@ export type ShellSettings = {
   launcher?: string | null
   widgetCorner?: WidgetCorner | 'free'
 }
-export type WidgetAction = 'pause' | 'resume' | 'skipBreak'
+export type WidgetAction = 'pause' | 'resume' | 'skipBreak' | 'stop'
 export type ShellAbout = { version: string; server: string | null }
 export type RingAction = 'answer' | 'decline'
 // `status` is the OS's own say over the mic where it keeps one; `settings` is whether its privacy page can be opened.

@@ -30,7 +30,7 @@ import { startPresence } from './presence'
 import { readSession, stillEnding, widgetClock, writeSession, type FocusSession } from './session'
 import { notify, Toaster, type ToastAction } from './toast'
 import type { Me, SessionStart } from './types'
-import { Home } from './views/Home'
+import { Home, stopSession } from './views/Home'
 import { connectEvents, onCallFrame } from './ws'
 import { deviceZone, zoneChange } from './zone'
 import './styles/shell.css'
@@ -314,13 +314,14 @@ export function App() {
       desktop()?.onWidgetAction?.((action) => {
         const s = sessionNow.current
         if (!s) return
+        if (action === 'stop') return stopSession(s, putSession, onChanged, notify)
         const call =
           action === 'pause' ? api.pauseWorkSession : action === 'resume' ? api.resumeWorkSession : api.skipBreak
         call(s.id)
           .then(putSession)
           .catch(() => notify(t('common.unreachable')))
       }),
-    [putSession],
+    [putSession, onChanged],
   )
 
   // Desktop rests the top bar and its jot for as long as a session runs.
