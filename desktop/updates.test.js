@@ -87,11 +87,13 @@ test('the move script quotes every path and waits for this process first', () =>
     squirrelName: 'note',
     exeName: 'Note.exe',
     hidden: true,
+    log: 'C:\\Users\\x\\Note\\update.log',
   })
   const lines = script.split('\n')
   assert.equal(lines[1], 'Wait-Process -Id 42 -Timeout 60')
   assert.match(script, /'_\?=C:\\Users\\O''Neil\\Programs\\note'/)
   assert.match(script, /'note\\Update\.exe'/)
-  assert.match(lines.at(-1), /'--processStart', 'Note\.exe', '--process-start-args', '--hidden'$/)
+  assert.match(lines[0], /^Start-Transcript -LiteralPath 'C:\\Users\\x\\Note\\update\.log' -Append/)
+  assert.match(lines.at(-2), /'--processStart', 'Note\.exe', '--process-start-args', '--hidden'$/)
   assert.ok(lines.findIndex((l) => l.includes('Uninstall')) < lines.findIndex((l) => l.includes('--silent')))
 })

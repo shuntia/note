@@ -86,6 +86,7 @@ const STRINGS = {
     changeServer: 'Change server…',
     nightly: 'Nightly builds',
     checkUpdates: 'Check for updates',
+    updateLog: 'Update log',
     restartToUpdate: 'Restart to update',
     updateReady: 'A new version is ready. Click to restart.',
     settings: 'Settings…',
@@ -120,6 +121,7 @@ const STRINGS = {
     changeServer: 'サーバーを変更…',
     nightly: 'ナイトリービルド',
     checkUpdates: 'アップデートを確認',
+    updateLog: 'アップデートのログ',
     restartToUpdate: '再起動してアップデート',
     updateReady: '新しいバージョンを準備しました。クリックで再起動します。',
     settings: '設定…',
@@ -167,6 +169,17 @@ const role = (name) => (STRINGS[lang][name] ? { role: name, label: STRINGS[lang]
 
 const statePath = () => path.join(app.getPath('userData'), 'window-state.json')
 const configPath = () => path.join(app.getPath('userData'), 'config.json')
+const updateLogPath = () => path.join(app.getPath('userData'), 'update.log')
+
+const UPDATE_LOG_MAX = 256 * 1024
+
+function logUpdate(line) {
+  try {
+    const file = updateLogPath()
+    if (fs.existsSync(file) && fs.statSync(file).size > UPDATE_LOG_MAX) fs.renameSync(file, `${file}.old`)
+    fs.appendFileSync(file, `${new Date().toISOString()} ${app.getVersion()} ${line}\n`)
+  } catch {}
+}
 
 function readJson(file) {
   try {
@@ -283,6 +296,7 @@ const shortcutPaths = () => ({
 function handleSquirrelEvent() {
   const event = squirrel ? squirrelEvent(process.argv) : null
   if (!event || event === 'firstrun') return false
+  logUpdate(`squirrel hook ${event}`)
   const { menu, desktop } = shortcutPaths()
   const link = {
     target: squirrelUpdateExe,
@@ -1123,6 +1137,7 @@ let updateNotice = null
 
 function readyToInstall() {
   const first = !updateReady
+  if (first) logUpdate('update ready')
   updateReady = true
   Menu.setApplicationMenu(appMenu())
   refreshTray()
@@ -1143,7 +1158,9 @@ function startUpdates() {
   if (updates === 'squirrel') {
     const { autoUpdater } = require('electron')
     squirrelUpdater = autoUpdater
-    squirrelUpdater.on('error', () => {})
+    squirrelUpdater.on('error', (err) => logUpdate(`squirrel error: ${err?.message ?? err}`))
+    squirrelUpdater.on('update-not-available', () => logUpdate('squirrel: up to date'))
+    squirrelUpdater.on('update-available', () => logUpdate('squirrel: downloading'))
     squirrelUpdater.on('update-downloaded', readyToInstall)
   } else if (updates === 'self') {
     try {
@@ -1154,7 +1171,7 @@ function startUpdates() {
     updater.autoDownload = true
     updater.autoInstallOnAppQuit = true
     updater.allowPrerelease = nightlyOn()
-    updater.on('error', () => {})
+    updater.on('error', (err) => logUpdate(`updater error: ${err?.message ?? err}`))
     updater.on('update-downloaded', readyToInstall)
   } else return
   checkUpdates()
@@ -1172,17 +1189,18 @@ async function latestRelease() {
 async function checkSquirrel() {
   if (updateReady) return
   const release = await latestRelease()
-  if (!release) return
+  if (!release) return logUpdate('squirrel: no release with a feed')
+  logUpdate(`squirrel: checking ${release.feed}`)
   squirrelUpdater.setFeedURL({ url: release.feed })
   squirrelUpdater.checkForUpdates()
 }
 
 function checkUpdates() {
   if (updates === 'page') shell.openExternal(RELEASES_URL)
-  else if (updates === 'squirrel') checkSquirrel().catch(() => {})
+  else if (updates === 'squirrel') checkSquirrel().catch((err) => logUpdate(`squirrel check failed: ${err?.message ?? err}`))
   else {
     updater?.checkForUpdates().catch(() => {})
-    if (nsisUninstaller()) prepareMove().catch(() => {})
+    if (nsisUninstaller()) prepareMove().catch((err) => logUpdate(`move fetch failed: ${err?.message ?? err}`))
   }
 }
 
@@ -1223,10 +1241,15 @@ function moveToSquirrel(hidden) {
     squirrelName: SQUIRREL_NAME,
     exeName: path.basename(process.execPath),
     hidden,
+    log: updateLogPath(),
   })
+  logUpdate(`moving to Squirrel${hidden ? ' quietly' : ''}`)
   writeState({ autostartAfterMove: autostartEnabled() })
   if (updater) updater.autoInstallOnAppQuit = false
-  spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-Command', script], {
+  const encoded = Buffer.from(script, 'utf16le').toString('base64')
+  spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-EncodedCommand', encoded], {
+    // Outside the install folder, which the script deletes.
+    cwd: app.getPath('temp'),
     detached: true,
     stdio: 'ignore',
     windowsHide: true,
@@ -1256,6 +1279,7 @@ function installWhenHidden() {
     const busy = !win || win.isVisible() || callHold || ringWin || widgetWin || launcherWin?.isVisible() || setupWin
     if (busy) return
     if (moveToSquirrel(true)) return
+    logUpdate('installing quietly')
     writeState({ quietUpdateAt: Date.now() })
     quitting = true
     if (squirrelUpdater) squirrelUpdater.quitAndInstall()
@@ -1265,6 +1289,7 @@ function installWhenHidden() {
 
 function installUpdate() {
   if (moveToSquirrel(false)) return
+  logUpdate('installing')
   quitting = true
   if (squirrelUpdater) squirrelUpdater.quitAndInstall()
   else updater?.quitAndInstall(true, true)
@@ -1277,7 +1302,10 @@ function updateItems() {
     ...(updateReady ? [{ label: s('restartToUpdate'), click: installUpdate }] : []),
     { label: s('checkUpdates'), click: checkUpdates },
     ...(selfUpdating
-      ? [{ label: s('nightly'), type: 'checkbox', checked: nightlyOn(), click: (item) => setNightly(item.checked) }]
+      ? [
+          { label: s('nightly'), type: 'checkbox', checked: nightlyOn(), click: (item) => setNightly(item.checked) },
+          { label: s('updateLog'), enabled: fs.existsSync(updateLogPath()), click: () => shell.openPath(updateLogPath()) },
+        ]
       : []),
     { type: 'separator' },
   ]
@@ -1421,6 +1449,7 @@ if (handleSquirrelEvent() || !app.requestSingleInstanceLock()) {
     powerMonitor.on('resume', resumed)
     createTray()
     startUpdates()
+    if (selfUpdating) logUpdate(`started from ${process.execPath} (${updates}${startHidden ? ', hidden' : ''})`)
     if (appUrl) {
       createWindow(startHidden)
       if (launcher) toggleLauncher()
