@@ -17,13 +17,24 @@ const {
   shell,
   systemPreferences,
 } = require('electron')
+const { spawn } = require('node:child_process')
 const fs = require('node:fs')
 const os = require('node:os')
 const path = require('node:path')
 const { pauseOthers } = require('./media')
 const { normalizeServerUrl, resolveServerUrl } = require('./server-url')
 const { LAUNCHER_HEIGHT, centerTop, clampZoom, cornerBounds, launcherHeight, micSettingsUrl, ringInfo, spellLanguages } = require('./shell')
-const { CHECK_EVERY_MS, QUIET_RELAUNCH_MS, RELEASES_URL, followsNightly, installsQuietly, updateMode } = require('./updates')
+const {
+  CHECK_EVERY_MS,
+  QUIET_RELAUNCH_MS,
+  RELEASES_URL,
+  followsNightly,
+  installsQuietly,
+  moveScript,
+  pickRelease,
+  squirrelEvent,
+  updateMode,
+} = require('./updates')
 const { onWayland, waylandSwitches } = require('./wayland')
 
 const BAKED_URL = require('./package.json').noteUrl
@@ -55,6 +66,8 @@ let tray = null
 let quitting = false
 let failures = 0
 let updater = null
+let squirrelUpdater = null
+let moveSetup = null
 let updateReady = false
 
 const STRINGS = {
@@ -222,9 +235,22 @@ function autostartEntry() {
   ].join('\n')
 }
 
+const APP_ID = 'net.shuntia.note'
+// A Squirrel install keeps each version in its own app-x.y.z folder under the one holding Update.exe.
+const squirrelUpdateExe = process.platform === 'win32' ? path.resolve(path.dirname(process.execPath), '..', 'Update.exe') : null
+const squirrel = app.isPackaged && Boolean(squirrelUpdateExe) && fs.existsSync(squirrelUpdateExe)
+const SQUIRREL_NAME = 'note'
+
 // Windows matches the entry by its arguments, so they are passed when reading too; the
-// Windows-only answer also counts an entry switched off in Task Manager as off.
-const LOGIN_ITEM = { args: ['--hidden'] }
+// Windows-only answer also counts an entry switched off in Task Manager as off. Under Squirrel
+// the entry goes through Update.exe, which starts whichever version is newest.
+const LOGIN_ITEM = squirrel
+  ? {
+      path: squirrelUpdateExe,
+      args: ['--processStart', path.basename(process.execPath), '--process-start-args', '--hidden'],
+      name: APP_ID,
+    }
+  : { args: ['--hidden'] }
 
 function autostartEnabled() {
   if (process.platform === 'linux') return fs.existsSync(autostartFile)
@@ -245,9 +271,46 @@ function setAutostart(on) {
   app.setLoginItemSettings({ openAtLogin: on, ...LOGIN_ITEM })
 }
 
+const shortcutPaths = () => ({
+  menu: path.join(app.getPath('appData'), 'Microsoft', 'Windows', 'Start Menu', 'Programs', 'Note.lnk'),
+  desktop: path.join(app.getPath('desktop'), 'Note.lnk'),
+})
+
+// Squirrel runs the new version with one of these flags and waits for it to exit. The shortcuts are
+// written here rather than by Update.exe so they carry the id Windows shows notifications under.
+function handleSquirrelEvent() {
+  const event = squirrel ? squirrelEvent(process.argv) : null
+  if (!event || event === 'firstrun') return false
+  const { menu, desktop } = shortcutPaths()
+  const link = {
+    target: squirrelUpdateExe,
+    args: `--processStart "${path.basename(process.execPath)}"`,
+    icon: process.execPath,
+    iconIndex: 0,
+    appUserModelId: APP_ID,
+    description: 'Note',
+  }
+  try {
+    if (event === 'install' || event === 'updated') {
+      shell.writeShortcutLink(menu, 'replace', link)
+      if (event === 'install' || fs.existsSync(desktop)) shell.writeShortcutLink(desktop, 'replace', link)
+    } else if (event === 'uninstall') {
+      for (const file of [menu, desktop]) fs.rmSync(file, { force: true })
+      app.setLoginItemSettings({ openAtLogin: false, ...LOGIN_ITEM })
+    }
+  } catch {}
+  app.exit(0)
+  return true
+}
+
 // Enabled on first run; afterwards an existing Linux entry is rewritten so it
 // follows the current build path (Nix store paths change on every update).
 function initAutostart() {
+  const { autostartAfterMove } = readState()
+  if (typeof autostartAfterMove === 'boolean') {
+    setAutostart(autostartAfterMove)
+    writeState({ autostartAfterMove: null })
+  }
   if (!readState().autostartInitialized) {
     setAutostart(true)
     writeState({ autostartInitialized: true })
@@ -863,7 +926,7 @@ const fromApp = (event) => Boolean(win) && event.sender === win.webContents && s
 // `nightly` is null where the app does not update itself.
 const shellSettings = () => ({
   startAtLogin: autostartEnabled(),
-  nightly: updates === 'self' ? nightlyOn() : null,
+  nightly: selfUpdating ? nightlyOn() : null,
   launcher: shortcutLabel(),
   widgetCorner: widgetCorner(),
 })
@@ -894,7 +957,7 @@ ipcMain.handle('desktop:set', (event, key, on) => {
   if (key === 'startAtLogin') {
     setAutostart(on)
     refreshTray()
-  } else if (key === 'nightly' && updates === 'self') setNightly(on)
+  } else if (key === 'nightly' && selfUpdating) setNightly(on)
   return shellSettings()
 })
 
@@ -1037,33 +1100,119 @@ function packageType() {
   }
 }
 
-const updates = updateMode({ platform: process.platform, packaged: app.isPackaged, dev, env: process.env, packageType: packageType() })
+const updates = updateMode({
+  platform: process.platform,
+  packaged: app.isPackaged,
+  dev,
+  env: process.env,
+  packageType: packageType(),
+  squirrel,
+})
+const selfUpdating = updates === 'self' || updates === 'squirrel'
 const nightlyOn = () => followsNightly(readJson(configPath()).nightly, app.getVersion())
 
+function readyToInstall() {
+  updateReady = true
+  Menu.setApplicationMenu(appMenu())
+  refreshTray()
+  installWhenHidden()
+}
+
 function startUpdates() {
-  if (updates !== 'self') return
-  try {
-    updater = require('electron-updater').autoUpdater
-  } catch {
-    return
-  }
-  updater.autoDownload = true
-  updater.autoInstallOnAppQuit = true
-  updater.allowPrerelease = nightlyOn()
-  updater.on('error', () => {})
-  updater.on('update-downloaded', () => {
-    updateReady = true
-    Menu.setApplicationMenu(appMenu())
-    refreshTray()
-    installWhenHidden()
-  })
+  if (updates === 'squirrel') {
+    const { autoUpdater } = require('electron')
+    squirrelUpdater = autoUpdater
+    squirrelUpdater.on('error', () => {})
+    squirrelUpdater.on('update-downloaded', readyToInstall)
+  } else if (updates === 'self') {
+    try {
+      updater = require('electron-updater').autoUpdater
+    } catch {
+      return
+    }
+    updater.autoDownload = true
+    updater.autoInstallOnAppQuit = true
+    updater.allowPrerelease = nightlyOn()
+    updater.on('error', () => {})
+    updater.on('update-downloaded', readyToInstall)
+  } else return
   checkUpdates()
   setInterval(checkUpdates, CHECK_EVERY_MS)
 }
 
+async function latestRelease() {
+  const res = await net.fetch('https://api.github.com/repos/shuntia/note/releases?per_page=30', {
+    headers: { Accept: 'application/vnd.github+json' },
+  })
+  return res.ok ? pickRelease(await res.json(), nightlyOn()) : null
+}
+
+// Squirrel downloads and unpacks the new version beside this one, so installing is only a relaunch.
+async function checkSquirrel() {
+  if (updateReady) return
+  const release = await latestRelease()
+  if (!release) return
+  squirrelUpdater.setFeedURL({ url: release.feed })
+  squirrelUpdater.checkForUpdates()
+}
+
 function checkUpdates() {
   if (updates === 'page') shell.openExternal(RELEASES_URL)
-  else updater?.checkForUpdates().catch(() => {})
+  else if (updates === 'squirrel') checkSquirrel().catch(() => {})
+  else {
+    updater?.checkForUpdates().catch(() => {})
+    if (nsisUninstaller()) prepareMove().catch(() => {})
+  }
+}
+
+// An NSIS install leaves for Squirrel: its installer is fetched ahead, and the move runs in place
+// of the next install.
+const nsisUninstaller = () => {
+  if (process.platform !== 'win32' || updates !== 'self') return null
+  const file = path.join(path.dirname(process.execPath), 'Uninstall Note.exe')
+  return fs.existsSync(file) ? file : null
+}
+
+async function prepareMove() {
+  if (moveSetup) return
+  const release = await latestRelease()
+  if (!release?.setup.url) return
+  const file = path.join(app.getPath('temp'), path.basename(release.setup.name))
+  const fetched = () => fs.existsSync(file) && fs.statSync(file).size === release.setup.size
+  if (!fetched()) {
+    const res = await net.fetch(release.setup.url)
+    if (!res.ok) return
+    const part = `${file}.part`
+    fs.writeFileSync(part, Buffer.from(await res.arrayBuffer()))
+    fs.renameSync(part, file)
+    if (!fetched()) return
+  }
+  moveSetup = file
+  readyToInstall()
+}
+
+function moveToSquirrel(hidden) {
+  const uninstaller = nsisUninstaller()
+  if (!uninstaller || !moveSetup) return false
+  const script = moveScript({
+    pid: process.pid,
+    uninstaller,
+    installDir: path.dirname(uninstaller),
+    setup: moveSetup,
+    squirrelName: SQUIRREL_NAME,
+    exeName: path.basename(process.execPath),
+    hidden,
+  })
+  writeState({ autostartAfterMove: autostartEnabled() })
+  if (updater) updater.autoInstallOnAppQuit = false
+  spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-Command', script], {
+    detached: true,
+    stdio: 'ignore',
+    windowsHide: true,
+  }).unref()
+  quitting = true
+  app.quit()
+  return true
 }
 
 function setNightly(on) {
@@ -1085,15 +1234,19 @@ function installWhenHidden() {
   hiddenInstall = setTimeout(() => {
     const busy = !win || win.isVisible() || callHold || ringWin || widgetWin || launcherWin?.isVisible() || setupWin
     if (busy) return
+    if (moveToSquirrel(true)) return
     writeState({ quietUpdateAt: Date.now() })
     quitting = true
-    updater?.quitAndInstall(true, true)
+    if (squirrelUpdater) squirrelUpdater.quitAndInstall()
+    else updater?.quitAndInstall(true, true)
   }, HIDDEN_GRACE_MS)
 }
 
 function installUpdate() {
+  if (moveToSquirrel(false)) return
   quitting = true
-  updater?.quitAndInstall()
+  if (squirrelUpdater) squirrelUpdater.quitAndInstall()
+  else updater?.quitAndInstall(true, true)
 }
 
 // Shared by the tray and the File menu; empty where this build does not update itself or point anywhere.
@@ -1102,7 +1255,7 @@ function updateItems() {
   return [
     ...(updateReady ? [{ label: s('restartToUpdate'), click: installUpdate }] : []),
     { label: s('checkUpdates'), click: checkUpdates },
-    ...(updates === 'self'
+    ...(selfUpdating
       ? [{ label: s('nightly'), type: 'checkbox', checked: nightlyOn(), click: (item) => setNightly(item.checked) }]
       : []),
     { type: 'separator' },
@@ -1202,11 +1355,12 @@ function registerShortcut() {
 const shortcutLabel = () =>
   shortcutTaken ? null : process.platform === 'darwin' ? '⌘⇧Space' : 'Ctrl+Shift+Space'
 
-if (!app.requestSingleInstanceLock()) {
+// Windows shows an app's notifications only under the id its installer gave the shortcut.
+if (process.platform === 'win32') app.setAppUserModelId(APP_ID)
+
+if (handleSquirrelEvent() || !app.requestSingleInstanceLock()) {
   app.quit()
 } else {
-  // Windows shows an app's notifications only under the id its installer gave the shortcut.
-  if (process.platform === 'win32') app.setAppUserModelId('net.shuntia.note')
   // `--launcher` is the way in where the shortcut cannot be global: a compositor binding runs it.
   app.on('second-instance', (_e, argv) => {
     if (argv.includes('--launcher')) toggleLauncher()

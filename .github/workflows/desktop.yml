@@ -78,11 +78,13 @@ jobs:
               desktop/dist/latest-mac.yml
           - name: windows
             os: windows-latest
-            target: --win nsis
+            target: --win nsis squirrel
             files: |
               desktop/dist/*.exe
               desktop/dist/*.blockmap
               desktop/dist/latest.yml
+              desktop/dist/*.nupkg
+              desktop/dist/RELEASES
     runs-on: ${{ matrix.os }}
     defaults:
       run:
@@ -106,6 +108,9 @@ jobs:
       - run: pnpm exec electron-builder ${{ matrix.target }} --publish never
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: false
+      # Squirrel's installer, package and feed sit in their own folder; the release takes them flat.
+      - if: matrix.name == 'windows'
+        run: mv dist/squirrel-windows/* dist/
       - uses: actions/upload-artifact@v7
         with:
           name: note-desktop-${{ matrix.name }}
