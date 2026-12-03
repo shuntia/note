@@ -828,7 +828,8 @@ function openWidget() {
     },
   })
   keepTitle(widgetWin)
-  widgetWin.setAlwaysOnTop(true, 'floating')
+  // Windows keeps the 'floating' through 'status' levels behind the taskbar and other topmost windows.
+  widgetWin.setAlwaysOnTop(true, 'screen-saver')
   widgetWin.setVisibleOnAllWorkspaces(true)
   shapeWidget()
   widgetWin.on('closed', () => {
