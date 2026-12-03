@@ -3,7 +3,15 @@
 import type { WidgetClock } from './session'
 
 // `launcher` is the shortcut that opens the launcher, null when another app holds it.
-export type ShellSettings = { startAtLogin: boolean; nightly: boolean | null; launcher?: string | null }
+export type WidgetCorner = 'bottom-right' | 'bottom-left' | 'top-right' | 'top-left'
+// `widgetCorner` is 'free' once the timer has been dragged somewhere of its own.
+export type ShellSettings = {
+  startAtLogin: boolean
+  nightly: boolean | null
+  launcher?: string | null
+  widgetCorner?: WidgetCorner | 'free'
+}
+export type WidgetAction = 'pause' | 'resume' | 'skipBreak'
 export type ShellAbout = { version: string; server: string | null }
 export type RingAction = 'answer' | 'decline'
 // `status` is the OS's own say over the mic where it keeps one; `settings` is whether its privacy page can be opened.
@@ -17,11 +25,15 @@ export type NoteDesktop = {
   onRingAction?(fn: (action: RingAction) => void): () => void
   show?(): void
   settings?(): Promise<ShellSettings | null>
-  set?(key: keyof ShellSettings, on: boolean): Promise<ShellSettings | null>
+  set?<K extends 'startAtLogin' | 'nightly' | 'widgetCorner'>(
+    key: K,
+    value: K extends 'widgetCorner' ? WidgetCorner : boolean,
+  ): Promise<ShellSettings | null>
   changeServer?(): void
   inCall?(on: boolean): void
   widget?(): void
   widgetClock?(clock: WidgetClock | null): void
+  onWidgetAction?(fn: (action: WidgetAction) => void): () => void
   shown?(): Promise<boolean | null>
   onShown?(fn: (shown: boolean) => void): () => void
   micAccess?(): Promise<MicAccess | null>

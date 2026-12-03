@@ -5,31 +5,72 @@
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
 <title>Note</title>
 <style>
-  :root { --fg: #f0e8de; --disc: rgba(30, 42, 50, 0.42); --track: rgba(240, 232, 222, 0.18); --sun: oklch(86% 0.18 84); --rest: oklch(76% 0.15 150); --over: #e8871e; }
-  html, body { height: 100%; margin: 0; background: transparent; overflow: hidden; }
-  body { display: grid; place-items: center; font: 600 19px/1 system-ui, sans-serif; user-select: none; -webkit-app-region: drag; }
-  .face {
-    position: relative; width: 108px; height: 108px; border-radius: 50%; background: var(--disc); color: var(--fg);
-    display: grid; place-items: center; font-variant-numeric: tabular-nums; letter-spacing: 0.02em;
-    opacity: 0.5; transition: opacity 300ms ease;
+  :root {
+    --fg: #f0e8de; --dim: rgba(240, 232, 222, 0.6); --disc: rgba(30, 42, 50, 0.42); --strip: rgba(30, 42, 50, 0.86);
+    --track: rgba(240, 232, 222, 0.18); --sun: oklch(86% 0.18 84); --rest: oklch(76% 0.15 150); --over: #e8871e;
+    --peek: 200px; --reach: 314px;
   }
-  body:hover .face { opacity: 0.92; }
-  svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
+  html, body { height: 100%; margin: 0; background: transparent; overflow: hidden; }
+  body { position: relative; font: 600 19px/1 system-ui, sans-serif; color: var(--fg); user-select: none; }
+  .face {
+    position: absolute; top: 8px; right: 8px; width: 108px; height: 108px; border-radius: 50%; background: var(--disc);
+    display: grid; place-items: center; font-variant-numeric: tabular-nums; letter-spacing: 0.02em;
+    opacity: 0.5; transition: opacity 300ms ease; cursor: pointer; touch-action: none;
+  }
+  .side-right .face { right: auto; left: 8px; }
+  body:hover .face, .wide .face { opacity: 0.92; }
+  .wide .face { background: var(--strip); }
+  .face svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; pointer-events: none; }
   circle { fill: none; stroke-width: 6; stroke-linecap: round; }
   #track { stroke: var(--track); }
   #fill { stroke: var(--sun); transition: stroke 700ms ease; }
   .rest #fill { stroke: var(--rest); }
   .over #fill, .over #time { stroke: var(--over); color: var(--over); }
   .paused #time, .paused #fill { opacity: 0.55; }
-  button {
-    -webkit-app-region: no-drag; position: absolute; top: 2px; right: 2px; width: 16px; height: 16px; padding: 0;
-    border: 0; border-radius: 50%; background: var(--disc); color: var(--fg); font: 11px/16px system-ui; cursor: pointer;
-    opacity: 0; transition: opacity 200ms ease;
+
+  .strip {
+    position: absolute; top: 22px; right: 62px; height: 80px; width: 0; box-sizing: border-box;
+    border-radius: 40px; background: var(--strip); overflow: hidden; opacity: 0;
+    display: flex; flex-direction: row-reverse; align-items: center; gap: 6px; padding: 0 60px 0 16px;
+    transition: width 260ms cubic-bezier(0.2, 0.8, 0.2, 1), opacity 160ms ease;
   }
-  body:hover button { opacity: 1; }
+  .side-right .strip { right: auto; left: 62px; flex-direction: row; padding: 0 16px 0 60px; }
+  .wide .strip { width: var(--peek); opacity: 1; }
+  .reach .strip { width: var(--reach); }
+  .info { flex: 1; min-width: 0; display: grid; gap: 5px; }
+  .info > div { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #title { font-size: 14px; }
+  .sub { font: 500 12px/1.2 system-ui, sans-serif; color: var(--dim); font-variant-numeric: tabular-nums; }
+  #status:empty, #more:empty { display: none; }
+  #more { display: none; }
+  .reach #more:not(:empty) { display: block; }
+  .controls { display: none; gap: 2px; animation: rise 200ms ease both; }
+  @keyframes rise { from { opacity: 0; } }
+  .side-right .controls { flex-direction: row-reverse; }
+  .reach .controls { display: flex; }
+  button {
+    width: 28px; height: 28px; padding: 0; border: 0; border-radius: 50%; background: transparent; color: var(--fg);
+    display: grid; place-items: center; cursor: pointer;
+  }
+  button:hover { background: rgba(240, 232, 222, 0.14); }
+  button[hidden] { display: none; }
+  button svg { width: 14px; height: 14px; fill: currentColor; }
 </style>
 </head>
-<body>
+<body class="side-left">
+<div class="strip" id="strip">
+  <div class="info">
+    <div id="title"></div>
+    <div class="sub" id="status"></div>
+    <div class="sub" id="more"></div>
+  </div>
+  <div class="controls">
+    <button id="toggle"><svg viewBox="0 0 14 14"><path id="toggle-icon" d="" /></svg></button>
+    <button id="skip" hidden><svg viewBox="0 0 14 14"><path d="M2 2l7 5-7 5zM10 2h2v10h-2z" /></svg></button>
+    <button id="open"><svg viewBox="0 0 14 14"><path d="M7 2h5v5l-1.8-1.8L7 8.4 5.6 7l3.2-3.2zM2 3.5h3.5V5H3.5v5.5H9V8.5h1.5V12H2z" /></svg></button>
+    <button id="close"><svg viewBox="0 0 14 14"><path d="M3 4.4L4.4 3 7 5.6 9.6 3 11 4.4 8.4 7 11 9.6 9.6 11 7 8.4 4.4 11 3 9.6 5.6 7z" /></svg></button>
+  </div>
+</div>
 <div class="face" id="face">
   <svg viewBox="0 0 108 108" aria-hidden="true">
     <g transform="rotate(150 54 54)">
@@ -38,30 +79,40 @@
     </g>
   </svg>
   <span id="time"></span>
-  <button id="close" aria-label="Close">×</button>
 </div>
 <script>
-  const face = document.getElementById('face')
-  const time = document.getElementById('time')
-  const fill = document.getElementById('fill')
+  const $ = (id) => document.getElementById(id)
+  const face = $('face')
+  const time = $('time')
+  const fill = $('fill')
   const C = 2 * Math.PI * 46
   const SPAN = C * (240 / 360)
-  document.getElementById('track').setAttribute('stroke-dasharray', `${SPAN} ${C}`)
+  const PLAY = 'M3 2l9 5-9 5z'
+  const PAUSE = 'M3 2h3v10H3zM8 2h3v10H8z'
+  // How far from the disc's centre the pointer goes before the strip opens fully.
+  const REACH_AT = 160
+  const DISC_CENTRE = 62
+  $('track').setAttribute('stroke-dasharray', `${SPAN} ${C}`)
   let clock = null
+  let words = { lang: 'en' }
+  let side = 'left'
 
   const fmt = (sec) => `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, '0')}`
+  const say = (key, vars = {}) => (words[key] ?? '').replace(/\{(\w+)\}/g, (_, k) => vars[k] ?? '')
+  const clockTime = (ms) => new Date(ms).toLocaleTimeString(words.lang, { hour: 'numeric', minute: '2-digit' })
 
   // A pomodoro phase that has run out turns over here, without waiting for the app to say so.
   function phase(now) {
-    let { start, total, onBreak } = clock
+    let { start, total, onBreak, round } = clock
     if (clock.pomodoro && clock.pausedAt === null && clock.workSec && clock.breakSec) {
       while (total && now - start >= total * 1000) {
         start += total * 1000
         onBreak = !onBreak
+        if (!onBreak && round !== null) round += 1
         total = onBreak ? clock.breakSec : clock.workSec
       }
     }
-    return { start, total, onBreak }
+    return { start, total, onBreak, round }
   }
 
   // Work fills the arc; a break drains it from the far end, as on the main face.
@@ -72,10 +123,16 @@
     fill.style.visibility = len > 1 ? 'visible' : 'hidden'
   }
 
+  function label(button, key) {
+    button.setAttribute('aria-label', say(key))
+    button.title = say(key)
+  }
+
   function paint() {
     if (!clock) return
+    const paused = clock.pausedAt !== null
     const now = clock.pausedAt ?? Date.now()
-    const { start, total, onBreak } = phase(now)
+    const { start, total, onBreak, round } = phase(now)
     const elapsed = Math.max(0, Math.floor((now - start) / 1000))
     const over = !clock.pomodoro && total !== null && elapsed > total
     let shown = elapsed
@@ -84,16 +141,110 @@
     else if (total !== null && clock.prefer === 'remaining') shown = total - elapsed
     time.textContent = fmt(shown)
     arc(total ? Math.min(1, (now - start) / (total * 1000)) : 0, onBreak)
-    face.className = ['face', onBreak && 'rest', over && 'over', clock.pausedAt !== null && 'paused'].filter(Boolean).join(' ')
+    face.className = ['face', onBreak && 'rest', over && 'over', paused && 'paused'].filter(Boolean).join(' ')
+
+    $('title').textContent = clock.title ?? ''
+    let status = ''
+    if (paused) status = say('widgetPaused')
+    else if (total !== null && !over) status = say('widgetUntil', { t: clockTime(start + total * 1000) })
+    const more = []
+    if (clock.pomodoro && round) more.push(say('widgetRound', { n: round }))
+    if (clock.sessionStart) more.push(say('widgetTotal', { t: fmt(Math.max(0, Math.floor((now - clock.sessionStart) / 1000))) }))
+    $('status').textContent = status
+    $('more').textContent = more.join(' · ')
+
+    $('toggle-icon').setAttribute('d', paused ? PLAY : PAUSE)
+    label($('toggle'), paused ? 'widgetResume' : 'widgetPause')
+    $('skip').hidden = !onBreak || paused
   }
+
+  function applyWords() {
+    document.documentElement.lang = words.lang
+    label($('skip'), 'widgetSkipBreak')
+    label($('open'), 'show')
+    label($('close'), 'hide')
+    paint()
+  }
+
+  const togglePause = () => clock && window.noteWidget.act(clock.pausedAt !== null ? 'resume' : 'pause')
+
+  // ── extending ──
+  let leaving = null
+  let dragging = false
+
+  function extend() {
+    clearTimeout(leaving)
+    if (document.body.classList.contains('wide')) return
+    window.noteWidget.wide(true)
+    document.body.classList.add('wide')
+  }
+
+  function retract() {
+    document.body.classList.remove('wide', 'reach')
+    leaving = setTimeout(() => window.noteWidget.wide(false), 260)
+  }
+
+  document.body.addEventListener('pointerenter', extend)
+  document.addEventListener('pointermove', (e) => {
+    extend()
+    const fromDisc = side === 'left' ? window.innerWidth - DISC_CENTRE - e.clientX : e.clientX - DISC_CENTRE
+    if (fromDisc > REACH_AT) document.body.classList.add('reach')
+  })
+  document.documentElement.addEventListener('pointerleave', () => {
+    if (dragging) return
+    clearTimeout(leaving)
+    leaving = setTimeout(retract, 350)
+  })
+
+  // ── the disc: a click pauses, a drag moves ──
+  let grab = null
+  face.addEventListener('pointerdown', (e) => {
+    if (e.button !== 0) return
+    face.setPointerCapture(e.pointerId)
+    grab = { x: e.screenX, y: e.screenY }
+    dragging = false
+  })
+  face.addEventListener('pointermove', (e) => {
+    if (!grab) return
+    if (!dragging && Math.hypot(e.screenX - grab.x, e.screenY - grab.y) < 4) return
+    if (!dragging) {
+      dragging = true
+      window.noteWidget.drag('start', grab.x, grab.y)
+    }
+    window.noteWidget.drag('move', e.screenX, e.screenY)
+  })
+  face.addEventListener('pointerup', (e) => {
+    if (!grab) return
+    grab = null
+    if (dragging) window.noteWidget.drag('end', e.screenX, e.screenY)
+    else togglePause()
+    dragging = false
+  })
+  face.addEventListener('pointercancel', (e) => {
+    if (dragging) window.noteWidget.drag('end', e.screenX, e.screenY)
+    grab = null
+    dragging = false
+  })
+
+  $('toggle').addEventListener('click', togglePause)
+  $('skip').addEventListener('click', () => window.noteWidget.act('skipBreak'))
+  $('open').addEventListener('click', () => window.noteWidget.show())
+  $('close').addEventListener('click', () => window.noteWidget.close())
 
   window.noteWidget.onClock((next) => {
     clock = next
     paint()
   })
+  window.noteWidget.onWords((next) => {
+    words = { ...words, ...next }
+    applyWords()
+  })
+  window.noteWidget.onSide((next) => {
+    side = next
+    document.body.classList.toggle('side-right', side === 'right')
+    document.body.classList.toggle('side-left', side === 'left')
+  })
   setInterval(paint, 250)
-  document.getElementById('close').addEventListener('click', () => window.noteWidget.close())
-  document.body.addEventListener('dblclick', () => window.noteWidget.show())
 </script>
 </body>
 </html>

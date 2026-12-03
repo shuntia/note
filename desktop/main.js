@@ -82,6 +82,13 @@ const STRINGS = {
     resetZoom: 'Actual Size',
     zoomIn: 'Zoom In',
     zoomOut: 'Zoom Out',
+    widgetPause: 'Pause',
+    widgetResume: 'Resume',
+    widgetSkipBreak: 'Back to it',
+    widgetPaused: 'Paused',
+    widgetUntil: 'until {t}',
+    widgetRound: 'round {n}',
+    widgetTotal: '{t} in all',
   },
   ja: {
     show: '表示',
@@ -117,6 +124,13 @@ const STRINGS = {
     togglefullscreen: 'フルスクリーン',
     minimize: '最小化',
     zoom: 'ズーム',
+    widgetPause: '一時停止',
+    widgetResume: '再開',
+    widgetSkipBreak: '休憩を終える',
+    widgetPaused: '一時停止中',
+    widgetUntil: '{t}まで',
+    widgetRound: '{n}周目',
+    widgetTotal: '計{t}',
   },
 }
 
@@ -383,6 +397,7 @@ function createWindow(startHidden) {
         writeState({ lang })
         Menu.setApplicationMenu(appMenu())
         refreshTray()
+        widgetWin?.webContents.send('widget:words', widgetWords())
       })
       .catch(() => {})
   })
@@ -644,21 +659,65 @@ ipcMain.on('launcher:open', (event, conversationId) => {
   if (Number.isSafeInteger(conversationId) && conversationId > 0) openPath(`chat/${conversationId}`)
 })
 
-const WIDGET_SIZE = { width: 124, height: 124 }
+const WIDGET_DISC = 124
+const WIDGET_WIDE = 380
+const WIDGET_MARGIN = 24
+const WIDGET_CORNERS = ['bottom-right', 'bottom-left', 'top-right', 'top-left']
+// The disc window's own top-left; extending widens the window toward the screen's middle around it.
+let widgetAt = null
+let widgetWide = false
+let widgetSide = 'left'
 
-function widgetPosition() {
+function widgetCorner() {
+  const corner = readState().widgetCorner
+  return corner === 'free' || WIDGET_CORNERS.includes(corner) ? corner : 'bottom-right'
+}
+
+function widgetHome() {
+  const corner = widgetCorner()
   const saved = readState().widget
-  if (saved && visibleBounds({ ...saved, ...WIDGET_SIZE })?.x !== undefined) return saved
+  const disc = { width: WIDGET_DISC, height: WIDGET_DISC }
+  if (corner === 'free' && saved && visibleBounds({ ...saved, ...disc })?.x !== undefined) return { x: saved.x, y: saved.y }
   const area = screen.getPrimaryDisplay().workArea
-  return { x: area.x + area.width - WIDGET_SIZE.width - 24, y: area.y + area.height - WIDGET_SIZE.height - 24 }
+  const [v, h] = (corner === 'free' ? 'bottom-right' : corner).split('-')
+  return {
+    x: h === 'right' ? area.x + area.width - WIDGET_DISC - WIDGET_MARGIN : area.x + WIDGET_MARGIN,
+    y: v === 'bottom' ? area.y + area.height - WIDGET_DISC - WIDGET_MARGIN : area.y + WIDGET_MARGIN,
+  }
+}
+
+// Wayland keeps a window's top-left where the compositor put it, so there it only grows rightward.
+function facing() {
+  if (wayland) return 'right'
+  const area = screen.getDisplayMatching({ ...widgetAt, width: WIDGET_DISC, height: WIDGET_DISC }).workArea
+  return widgetAt.x + WIDGET_DISC / 2 > area.x + area.width / 2 ? 'left' : 'right'
+}
+
+function widgetBounds() {
+  const width = widgetWide ? WIDGET_WIDE : WIDGET_DISC
+  const x = widgetWide && widgetSide === 'left' ? widgetAt.x - (WIDGET_WIDE - WIDGET_DISC) : widgetAt.x
+  return { x, y: widgetAt.y, width, height: WIDGET_DISC }
+}
+
+function placeWidget() {
+  if (!widgetWin || widgetWin.isDestroyed()) return
+  widgetWin.setResizable(true)
+  widgetWin.setBounds(widgetBounds())
+  widgetWin.setResizable(false)
+}
+
+function widgetWords() {
+  const keys = ['widgetPause', 'widgetResume', 'widgetSkipBreak', 'widgetPaused', 'widgetUntil', 'widgetRound', 'widgetTotal', 'show', 'hide']
+  return { lang, ...Object.fromEntries(keys.map((k) => [k, s(k)])) }
 }
 
 // The session clock floating over everything else, open only while a session runs.
 function openWidget() {
   if (widgetWin) return
+  widgetAt = widgetHome()
+  widgetWide = false
   widgetWin = new BrowserWindow({
-    ...WIDGET_SIZE,
-    ...widgetPosition(),
+    ...widgetBounds(),
     show: false,
     frame: false,
     transparent: true,
@@ -681,17 +740,15 @@ function openWidget() {
   keepTitle(widgetWin)
   widgetWin.setAlwaysOnTop(true, 'floating')
   widgetWin.setVisibleOnAllWorkspaces(true)
-  widgetWin.on('moved', () => {
-    if (!widgetWin || widgetWin.isDestroyed()) return
-    const { x, y } = widgetWin.getBounds()
-    writeState({ widget: { x, y } })
-  })
   widgetWin.on('closed', () => {
     widgetWin = null
   })
   widgetWin.webContents.on('will-navigate', (event) => event.preventDefault())
   widgetWin.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
-  widgetWin.webContents.on('did-finish-load', () => widgetWin?.webContents.send('widget:clock', widgetClock))
+  widgetWin.webContents.on('did-finish-load', () => {
+    widgetWin?.webContents.send('widget:words', widgetWords())
+    widgetWin?.webContents.send('widget:clock', widgetClock)
+  })
   widgetWin.once('ready-to-show', () => widgetWin?.showInactive())
   widgetWin.loadFile(path.join(__dirname, 'widget.html')).catch(() => {})
 }
@@ -787,6 +844,7 @@ const shellSettings = () => ({
   startAtLogin: autostartEnabled(),
   nightly: updates === 'self' ? nightlyOn() : null,
   launcher: shortcutLabel(),
+  widgetCorner: widgetCorner(),
 })
 
 ipcMain.handle('desktop:about', (event) => (fromApp(event) ? { version: app.getVersion(), server: appUrl?.host ?? null } : null))
@@ -800,7 +858,17 @@ ipcMain.handle('desktop:settings', (event) => (fromApp(event) ? shellSettings() 
 ipcMain.handle('desktop:shown', (event) => (fromApp(event) ? win.isVisible() : null))
 
 ipcMain.handle('desktop:set', (event, key, on) => {
-  if (!fromApp(event) || typeof on !== 'boolean') return null
+  if (!fromApp(event)) return null
+  if (key === 'widgetCorner') {
+    if (!WIDGET_CORNERS.includes(on)) return null
+    writeState({ widgetCorner: on })
+    if (widgetWin) {
+      widgetAt = widgetHome()
+      placeWidget()
+    }
+    return shellSettings()
+  }
+  if (typeof on !== 'boolean') return null
   if (key === 'startAtLogin') {
     setAutostart(on)
     refreshTray()
@@ -847,6 +915,33 @@ ipcMain.on('widget:close', (event) => {
 
 ipcMain.on('widget:show', (event) => {
   if (fromWidget(event)) showWindow()
+})
+
+ipcMain.on('widget:wide', (event, wide) => {
+  if (!fromWidget(event) || typeof wide !== 'boolean' || wide === widgetWide) return
+  widgetWide = wide
+  if (wide) widgetSide = facing()
+  widgetWin.webContents.send('widget:side', widgetSide)
+  placeWidget()
+})
+
+// The page drags the disc itself, since a drag region would swallow its click and hover.
+let widgetGrab = null
+ipcMain.on('widget:drag', (event, phase, x, y) => {
+  if (!fromWidget(event) || !Number.isFinite(x) || !Number.isFinite(y)) return
+  if (phase === 'start') widgetGrab = { x, y, at: widgetAt }
+  else if (phase === 'move' && widgetGrab) {
+    widgetAt = { x: Math.round(widgetGrab.at.x + x - widgetGrab.x), y: Math.round(widgetGrab.at.y + y - widgetGrab.y) }
+    placeWidget()
+  } else if (phase === 'end' && widgetGrab) {
+    widgetGrab = null
+    writeState({ widget: widgetAt, widgetCorner: 'free' })
+  }
+})
+
+const WIDGET_ACTIONS = ['pause', 'resume', 'skipBreak']
+ipcMain.on('widget:act', (event, action) => {
+  if (fromWidget(event) && WIDGET_ACTIONS.includes(action)) win?.webContents.send('desktop:widgetAction', action)
 })
 
 ipcMain.on('desktop:changeServer', (event) => {

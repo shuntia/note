@@ -19,6 +19,7 @@ contextBridge.exposeInMainWorld('noteDesktop', {
   inCall: (on) => ipcRenderer.send('desktop:inCall', on),
   widget: () => ipcRenderer.send('desktop:widget'),
   widgetClock: (clock) => ipcRenderer.send('desktop:widgetClock', clock),
+  onWidgetAction: (fn) => listen('desktop:widgetAction', fn, String),
   shown: () => ipcRenderer.invoke('desktop:shown'),
   onShown: (fn) => listen('desktop:shown', fn, (shown) => shown === true),
   micAccess: () => ipcRenderer.invoke('desktop:micAccess'),

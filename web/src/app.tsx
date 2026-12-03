@@ -307,6 +307,22 @@ export function App() {
     desktop()?.widgetClock?.(session ? widgetClock(session, readPrefs().counter) : null)
   }, [session])
 
+  const sessionNow = useRef(session)
+  sessionNow.current = session
+  useEffect(
+    () =>
+      desktop()?.onWidgetAction?.((action) => {
+        const s = sessionNow.current
+        if (!s) return
+        const call =
+          action === 'pause' ? api.pauseWorkSession : action === 'resume' ? api.resumeWorkSession : api.skipBreak
+        call(s.id)
+          .then(putSession)
+          .catch(() => notify(t('common.unreachable')))
+      }),
+    [putSession],
+  )
+
   // Desktop rests the top bar and its jot for as long as a session runs.
   useEffect(() => {
     document.documentElement.classList.toggle('in-session', session !== null)

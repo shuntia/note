@@ -1,7 +1,16 @@
 import { useEffect, useState } from 'react'
 import { ApiError } from '../../api'
-import { callsOn, desktop, noticesOn, setCallsOn, setNoticesOn, type ShellAbout, type ShellSettings } from '../../desktop'
-import { t } from '../../i18n'
+import {
+  callsOn,
+  desktop,
+  noticesOn,
+  setCallsOn,
+  setNoticesOn,
+  type ShellAbout,
+  type ShellSettings,
+  type WidgetCorner,
+} from '../../desktop'
+import { t, type Key } from '../../i18n'
 import { disablePush, enablePush, pushState } from '../../push'
 import { Chevron, Group, ToggleRow } from '../../ui/rows'
 import type { Notify } from './common'
@@ -19,9 +28,14 @@ export function ComputerGroup() {
     shell.about?.().then(setAbout).catch(() => {})
   }, [shell])
 
-  const flip = (key: keyof ShellSettings, on: boolean) => {
+  const flip = (key: 'startAtLogin' | 'nightly', on: boolean) => {
     setSettings((s) => (s ? { ...s, [key]: on } : s))
     shell.set?.(key, on).then((s) => s && setSettings(s)).catch(() => {})
+  }
+
+  const place = (corner: WidgetCorner) => {
+    setSettings((s) => (s ? { ...s, widgetCorner: corner } : s))
+    shell.set?.('widgetCorner', corner).then((s) => s && setSettings(s)).catch(() => {})
   }
 
   return (
@@ -52,6 +66,14 @@ export function ComputerGroup() {
       {settings && settings.nightly !== null && (
         <ToggleRow label={t('settings.computer.nightly')} on={settings.nightly} onToggle={() => flip('nightly', !settings.nightly)} />
       )}
+      {settings?.widgetCorner && (
+        <div className="set-row">
+          <span className="set-row-body">
+            <span className="set-label">{t('settings.computer.widget')}</span>
+          </span>
+          <CornerPicker value={settings.widgetCorner} onPick={place} />
+        </div>
+      )}
       {settings?.launcher && (
         <div className="set-row">
           <span className="set-row-body">
@@ -78,6 +100,32 @@ export function ComputerGroup() {
         </div>
       )}
     </Group>
+  )
+}
+
+const CORNERS: { id: WidgetCorner; key: Key }[] = [
+  { id: 'top-left', key: 'settings.computer.widget.topLeft' },
+  { id: 'top-right', key: 'settings.computer.widget.topRight' },
+  { id: 'bottom-left', key: 'settings.computer.widget.bottomLeft' },
+  { id: 'bottom-right', key: 'settings.computer.widget.bottomRight' },
+]
+
+// A small screen whose corners place the floating timer; none is lit once it has been dragged elsewhere.
+function CornerPicker({ value, onPick }: { value: WidgetCorner | 'free'; onPick: (c: WidgetCorner) => void }) {
+  return (
+    <div className="corner-pick" role="group" aria-label={t('settings.computer.widget')}>
+      {CORNERS.map((c) => (
+        <button
+          key={c.id}
+          type="button"
+          className={c.id}
+          aria-label={t(c.key)}
+          title={t(c.key)}
+          aria-pressed={value === c.id}
+          onClick={() => onPick(c.id)}
+        />
+      ))}
+    </div>
   )
 }
 

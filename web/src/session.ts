@@ -113,6 +113,9 @@ export type WidgetClock = {
   // Each phase's length, so the widget turns the phase itself while the app is not looking.
   workSec: number | null
   breakSec: number | null
+  title: string
+  round: number | null
+  sessionStart: number
 }
 
 export function widgetClock(s: FocusSession, prefer: CounterMode): WidgetClock {
@@ -126,5 +129,8 @@ export function widgetClock(s: FocusSession, prefer: CounterMode): WidgetClock {
     pausedAt: pausedAt(s),
     workSec: pomodoro && s.work_min !== null ? s.work_min * 60 : null,
     breakSec: pomodoro && s.break_min !== null ? s.break_min * 60 : null,
+    title: s.leaf_title ?? s.title,
+    round: pomodoro ? s.round : null,
+    sessionStart: effectiveStart(s),
   }
 }
