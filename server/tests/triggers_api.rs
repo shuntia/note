@@ -464,11 +464,10 @@ async fn a_waiting_say_resumes_its_session_when_the_wait_runs_out() {
 }
 
 #[tokio::test]
-async fn an_answer_ends_the_wait_and_the_session_goes_on_in_the_same_thread() {
-    let w = world(vec![call("c1", "say", WAIT), call("c2", "say", r#"{"text":"good, the intro first"}"#)]).await;
+async fn an_answer_ends_the_wait_and_leaves_the_reply_to_chat() {
+    let w = world(vec![call("c1", "say", WAIT)]).await;
     lay_plain(&w);
     note_server::runner::sweep_once(&w.state);
-    let thread = w.push.seen()[0].1.conversation_id.unwrap();
     {
         let conn = w.state.db.lock().unwrap();
         let chat = note_server::talk::create(&conn, 1, "chat", jiff::Timestamp::now()).unwrap();
@@ -476,15 +475,12 @@ async fn an_answer_ends_the_wait_and_the_session_goes_on_in_the_same_thread() {
     }
 
     note_server::runner::sweep_once(&w.state);
-    let result = wait_results(&w, 1);
-    assert_eq!(result["result"], "User responded before timeout");
-    assert_eq!(result["ended_by"], "reply");
-    assert_eq!(result["replies"], serde_json::json!(["ok starting"]));
-    let seen = w.push.seen();
-    assert_eq!(seen[1].1.body, "good, the intro first");
-    assert_eq!(seen[1].1.conversation_id, Some(thread), "the session goes on where it spoke");
-    assert_eq!(rows::<Option<String>>(&w, "SELECT outcome FROM outreach ORDER BY id"), [Some("answered".to_string()), None]);
-    assert_eq!(rows::<Option<i64>>(&w, "SELECT wait_min FROM outreach ORDER BY id"), [Some(15), None]);
+    assert_eq!(w.llm.seen().len(), 1, "the parked session does not resume");
+    assert_eq!(w.push.seen().len(), 1, "nothing more is said");
+    assert_eq!(statuses(&w), ["done", "done"]);
+    assert!(rows::<i64>(&w, "SELECT event_id FROM paused_sessions").is_empty());
+    assert_eq!(logged(&w, "trigger_quiet"), ["event 2: answered in chat"]);
+    assert_eq!(rows::<Option<String>>(&w, "SELECT outcome FROM outreach"), [Some("answered".to_string())]);
 }
 
 const CHECK: &str = r#"{"reason":"talk the essay through"}"#;
@@ -1128,7 +1124,6 @@ async fn a_reply_sent_while_the_waiting_session_finishes_still_answers_the_wait(
     let script = vec![
         call("c1", "say", WAIT),
         ChatResponse { text: "go for it".into(), tool_calls: vec![] },
-        call("c2", "stay_quiet", r#"{"reason":"they started"}"#),
     ];
     let (llm, go) = Held::new(script);
     let state = w.state.clone().with_providers(llm.clone(), None);
@@ -1143,25 +1138,15 @@ async fn a_reply_sent_while_the_waiting_session_finishes_still_answers_the_wait(
             note_server::talk::run_turn_when_free(&state, 1, "aki", None, "ok starting", note_server::talk::Via::Matrix).await
         }
     });
-    for _ in 0..3 {
+    for _ in 0..2 {
         go.send(()).unwrap();
     }
     tokio::task::spawn_blocking(move || wakes.into_iter().for_each(|h| h.join().unwrap())).await.unwrap();
     assert_eq!(reply.await.unwrap().unwrap().reply, "go for it", "the reply waited its turn and was answered");
 
     note_server::runner::sweep_once(&state);
-    let resumed = llm.inner.seen();
-    let wait = resumed[2]
-        .messages
-        .iter()
-        .rev()
-        .find_map(|m| match m {
-            note_server::providers::Message::ToolResult { content, .. } => serde_json::from_str::<serde_json::Value>(content).ok(),
-            _ => None,
-        })
-        .unwrap();
-    assert_eq!(wait["ended_by"], "reply");
-    assert_eq!(wait["replies"], serde_json::json!(["ok starting"]));
+    assert_eq!(llm.inner.seen().len(), 2, "the answered wait settles without a session");
+    assert_eq!(logged(&w, "trigger_quiet"), ["event 2: answered in chat"]);
     assert_eq!(statuses(&w), ["done", "done"]);
 }
 

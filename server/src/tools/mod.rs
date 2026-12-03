@@ -827,11 +827,11 @@ const TOOLS: &[ToolSpec] = tools![
     "say": schema::<trigger_ops::SayArgs> => run!(&trigger_ops::say), terminal_in = &[SessionKind::Trigger];
         "Say this to the user and end the session: one or two warm sentences, no greeting \
          ritual. It lands in the thread and as a notification. To call instead, use call_user. \
-         With await_min the session waits instead of ending: the message goes out now, and \
-         the result comes back \"Timed out\", \"User responded before timeout\" with what \
-         they wrote, as soon as they write anywhere, or \"User acted before timeout\" once they \
-         finish or change a task or start or end a work session; ended_by says which, and \
-         changed lists what moved in the context since. You go on from there in the same thread. \
+         With await_min the session waits instead of ending: the message goes out now. If they \
+         write back, the wait ends there and their reply is answered in chat. Otherwise the \
+         result comes back \"Timed out\", or \"User acted before timeout\" once they finish or \
+         change a task or start or end a work session; ended_by says which, and changed lists \
+         what moved in the context since. You go on from there in the same thread. \
          In a wake-up laid to ring, say is the call and waits on it as call_user does; when \
          calls are held then, the words go as a message and the session waits for an answer \
          (await_min, else 20 minutes), its result carrying call: \"Held: <why>\".",

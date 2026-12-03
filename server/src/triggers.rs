@@ -23,7 +23,6 @@ pub const AWAIT_ORIGIN: &str = "await_reply";
 /// Waits a day holds, so a chain of them ends.
 pub const MAX_AWAITS_PER_DAY: i64 = 6;
 pub const TIMED_OUT: &str = "Timed out";
-pub const RESPONDED: &str = "User responded before timeout";
 pub const ACTED: &str = "User acted before timeout";
 /// How long a wake-up parked on a call waits to hear how it went: past the
 /// ring and the longest a live call may run.
@@ -1217,7 +1216,6 @@ fn wait_result(ended: Option<WaitEnd>, call: Option<&CallWait>, on_call: &[Strin
     let result = match (ended, known) {
         (Some(WaitEnd::Call), Some(o)) => o.as_str(),
         (None | Some(WaitEnd::Call), _) => TIMED_OUT,
-        (Some(WaitEnd::Reply), _) => RESPONDED,
         (Some(_), _) => ACTED,
     };
     let mut out = serde_json::json!({ "result": result, "ended_by": ended.map_or("timeout", WaitEnd::as_str) });
@@ -1255,11 +1253,11 @@ fn resumed(
     fired: &crate::runner::FiredEvent,
     ev: &Firing,
     parked: Parked,
+    ended: Option<WaitEnd>,
     now: jiff::Timestamp,
 ) -> (Vec<crate::providers::Message>, Vec<String>) {
-    let (ended, call, on_call, replies) = {
+    let (call, on_call, replies) = {
         let conn = state.db();
-        let ended = wait_ended(&conn, fired.user_id, ev.event_id).ok().flatten();
         let call = call_wait(&conn, ev.event_id).ok().flatten();
         let on_call = match &call {
             Some(CallWait::Known(crate::channels::calling::CallOutcome::Answered { call_id })) => {
@@ -1271,7 +1269,7 @@ fn resumed(
         if ended != Some(WaitEnd::Call) {
             let _ = crate::follow_up::wait_over(&conn, ev.event_id, ended, now);
         }
-        (ended, call, on_call, replies)
+        (call, on_call, replies)
     };
     let changed = picture(state, fired.user_id, &fired.username, now)
         .map(|fresh| {
@@ -1319,7 +1317,8 @@ fn folded_prompts(conn: &Connection, folded: &[i64]) -> Vec<String> {
 /// A fired trigger, off the runner's lock: a short session reads the situation
 /// and either says something or stays quiet, for it and every trigger folded
 /// into it. A session that never gets that far leaves them fired for `reclaim`
-/// to try again; its user hears only why, at most once a window.
+/// to try again; its user hears only why, at most once a window. A wait the
+/// user wrote back to ends without a session, the reply's own turn answering it.
 pub fn fire(state: &crate::AppState, fired: &crate::runner::FiredEvent) {
     let all: Vec<i64> = std::iter::once(fired.event_id).chain(fired.folded.iter().copied()).collect();
     let Ok(permit) = state.talk_gate.try_enter(fired.user_id) else {
@@ -1362,7 +1361,7 @@ pub fn fire(state: &crate::AppState, fired: &crate::runner::FiredEvent) {
     }
     let tz = timezone(&state.config_dir, &fired.username);
     let l = Lang::for_user(&state.config_dir, &fired.username);
-    let (ev, opening, history, thread_note, parked, also, linked, fence) = {
+    let (ev, opening, history, thread_note, parked, ended, also, linked, fence) = {
         let conn = state.db();
         let Ok(Some(ev)) = read(&conn, fired.event_id) else {
             return;
@@ -1376,6 +1375,15 @@ pub fn fire(state: &crate::AppState, fired: &crate::runner::FiredEvent) {
         } else {
             None
         };
+        let ended = parked.as_ref().and_then(|_| wait_ended(&conn, fired.user_id, ev.event_id).ok().flatten());
+        if ended == Some(WaitEnd::Reply) {
+            let _ = crate::follow_up::wait_over(&conn, ev.event_id, Some(WaitEnd::Reply), now);
+            let _ = close(&conn, ev.event_id, "done", now);
+            let _ = crate::log::record(&conn, Some(fired.user_id), "trigger_quiet", &format!("event {}: answered in chat", ev.event_id));
+            drop(conn);
+            state.hub.broadcast_changed(fired.user_id);
+            return;
+        }
         let mut opening = situation(&conn, fired.user_id, &ev, &tz, l);
         let also = folded_prompts(&conn, &fired.folded);
         if !also.is_empty() {
@@ -1408,9 +1416,9 @@ pub fn fire(state: &crate::AppState, fired: &crate::runner::FiredEvent) {
             }
             None => thread_context(&conn, ev.conversation_id, l),
         };
-        (ev, opening, history, note, parked, also, linked, fence)
+        (ev, opening, history, note, parked, ended, also, linked, fence)
     };
-    let resumed = parked.map(|p| resumed(state, fired, &ev, p, now));
+    let resumed = parked.map(|p| resumed(state, fired, &ev, p, ended, now));
     let llm = state.llm_for(fired.user_id);
     let deps = crate::agent::SessionDeps {
         db: &state.db,

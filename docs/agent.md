@@ -175,9 +175,10 @@ it to call; a chat that is asked "call me at three" lays a
 thread) and goes down the delivery ladder; `notes` names the working notes it
 nudged about. With `await_min` (5 to 120) the session parks instead of
 ending (`paused_sessions`, on an `await_reply` event in the same thread) and
-resumes with `Timed out`, `User responded before timeout` (as soon as the user
-writes anywhere) or `User acted before timeout` (a task finished or changed, a
-work session started or ended), and `changed`, what moved in the context since.
+resumes with `Timed out` or `User acted before timeout` (a task finished or
+changed, a work session started or ended) and `changed`, what moved in the
+context since. A reply anywhere ends the wait without resuming it, since the
+reply's own chat turn answers it.
 A day holds at most 6 such waits. On a trigger laid with `ring: true` (its
 opening says so), `say` rings instead when the [gate](delivery.md#ringing)
 lets a call through, and waits on the call as a confirmed `call_user` does.
