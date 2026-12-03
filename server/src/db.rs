@@ -523,6 +523,8 @@ const MIGRATIONS: &[&str] = &[
      ALTER TABLE llm_keys ADD COLUMN seeded INTEGER NOT NULL DEFAULT 0 CHECK (seeded IN (0, 1));",
     LLM_KEYS_FOLLOW,
     BRIEFS,
+    // v76: rows refill from the fact files at every start.
+    "ALTER TABLE memory_index ADD COLUMN created TEXT NOT NULL DEFAULT '';",
 ];
 
 /// v75: one morning brief per user and local date; a brief whose writing

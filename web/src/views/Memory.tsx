@@ -24,7 +24,6 @@ import * as format from '../i18n/format'
 
 // matches the stylesheet's master-detail breakpoint
 const SINGLE_PANE = '(max-width: 1087.98px)'
-const AUTO_OPEN_AFTER = 8
 
 // Forgetting has no server-side reversal, so the request waits out the undo window.
 const forgetHold = makeHold<string>()
@@ -82,45 +81,16 @@ function factDate(iso: string): string {
   return midnight(at) === midnight(new Date()) ? t('memory.today') : format.isoDay(iso)
 }
 
-// The list endpoint has no dates, so the order settles as the rows read theirs back;
-// a row still waiting keeps the server's place until then. Every row is read when the
-// list arrives, so the order settles once instead of shifting under a reader scrolling down.
-function newestFirst(items: MemoryHit[], saved: (id: string) => MemoryFact | undefined): MemoryHit[] {
+// Newest first by the date each row carries; equal dates keep the server's order.
+function newestFirst(items: MemoryHit[]): MemoryHit[] {
   return items
-    .map((m, i) => ({ m, i, created: saved(m.id)?.created }))
-    .sort((a, b) => {
-      if (a.created && b.created) return b.created.localeCompare(a.created) || a.i - b.i
-      if (a.created) return -1
-      if (b.created) return 1
-      return a.i - b.i
-    })
+    .map((m, i) => ({ m, i }))
+    .sort((a, b) => b.m.created.localeCompare(a.m.created) || a.i - b.i)
     .map((row) => row.m)
 }
 
-// Reads are cached for the session and an edit made here writes through; the list
-// endpoint carries summaries only, so a row's date has to be read back one fact
-// at a time.
+// Facts opened this session; an edit made here writes through.
 const factCache = new Map<string, MemoryFact>()
-const inFlight = new Set<string>()
-
-function useFacts() {
-  const [, bump] = useState(0)
-  const want = useCallback((id: string) => {
-    if (factCache.has(id) || inFlight.has(id)) return
-    inFlight.add(id)
-    api
-      .memoryRead(id)
-      .then((f) => {
-        factCache.set(f.id, f)
-        bump((n) => n + 1)
-      })
-      .catch(() => {
-        // a date that will not load simply stays off the row
-      })
-      .finally(() => inFlight.delete(id))
-  }, [])
-  return { get: (id: string) => factCache.get(id), want }
-}
 
 // Results arrive as a staggered rise; a row that only changed places in the list slides
 // there. Places are layout offsets within the list, so neither a scroll between renders
@@ -160,7 +130,6 @@ export function Memory({ notify, refresh, onChanged, openTalk }: ViewProps) {
   const [editing, setEditing] = useState<Field | null>(null)
   const [, tick] = useState(0)
 
-  const facts = useFacts()
   const inbox = useInbox(refresh, notify)
   const onInbox = filter === 'inbox'
   const { page: inboxPage, selected: inboxSelected, item: inboxItem, open: openItem, close: closeItem } = inbox
@@ -266,16 +235,8 @@ export function Memory({ notify, refresh, onChanged, openTalk }: ViewProps) {
 
   const live = items?.filter((m) => m.id !== forgetHold.held()) ?? null
 
-  const want = facts.want
-  useEffect(() => {
-    items?.forEach((m) => want(m.id))
-  }, [items, want])
-
-  // Side by side, the reading pane is never left empty: it opens the newest fact
-  // once the rows on screen have read back their dates.
-  const head = live?.slice(0, AUTO_OPEN_AFTER) ?? []
-  const dated = head.length > 0 && head.every((m) => facts.get(m.id) !== undefined)
-  const newest = dated && live ? newestFirst(live, (id) => factCache.get(id))[0].id : null
+  // Side by side, the reading pane is never left empty: it opens the newest fact.
+  const newest = live?.length ? newestFirst(live)[0].id : null
   useEffect(() => {
     if (filter === 'inbox' || selected !== null || newest === null) return
     if (window.matchMedia(SINGLE_PANE).matches) return
@@ -384,11 +345,11 @@ export function Memory({ notify, refresh, onChanged, openTalk }: ViewProps) {
           <p className="memory-empty">{query ? t('memory.noMatch') : t('memory.empty')}</p>
         ) : (
           <ul className="memory-list" ref={list}>
-            {newestFirst(live, facts.get).map((m) => (
+            {newestFirst(live).map((m) => (
               <MemoryRow
                 key={m.id}
                 hit={m}
-                saved={facts.get(m.id)?.created}
+                saved={m.created}
                 selected={selected === m.id}
                 onOpen={openFact}
                 onEdit={(id) => {

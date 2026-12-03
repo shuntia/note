@@ -200,6 +200,16 @@ const KEEPALIVE_MAX_BODY = 60_000
 type Options = RequestInit & { quiet401?: boolean }
 
 async function request<T>(path: string, init?: Options): Promise<T> {
+  const method = init?.method?.toUpperCase()
+  if (!method || method === 'GET' || method === 'HEAD') return send<T>(path, init)
+  try {
+    return await send<T>(path, init)
+  } finally {
+    staleAll()
+  }
+}
+
+async function send<T>(path: string, init?: Options): Promise<T> {
   const { quiet401, ...rest } = init ?? {}
   const body = rest.body
   const res = await fetch(path, {
@@ -229,6 +239,53 @@ async function request<T>(path: string, init?: Options): Promise<T> {
   return (text ? JSON.parse(text) : undefined) as T
 }
 
+// Surface reads are kept and served again until a write, a server event or age
+// makes them stale; a stale one that cannot be refetched is served as it was.
+const KEPT_MS = 5 * 60_000
+const kept = new Map<string, { value: unknown; at: number; era: number }>()
+const inFlight = new Map<string, { promise: Promise<unknown>; era: number }>()
+let era = 0
+
+export function staleAll() {
+  era += 1
+}
+
+// A failure the server did not choose: no answer, or a gateway or server error.
+function unreachable(e: unknown): boolean {
+  return !(e instanceof ApiError) || e.status >= 500
+}
+
+// `fresh` asks the server whatever is kept, for a caller watching for a change.
+function keep<T>(path: string, fresh = false): Promise<T> {
+  const hit = kept.get(path)
+  if (!fresh && hit && hit.era === era && Date.now() - hit.at < KEPT_MS) return Promise.resolve(structuredClone(hit.value) as T)
+  const running = inFlight.get(path)
+  if (!fresh && running && running.era === era) return running.promise as Promise<T>
+  const asked = era
+  const promise = send<T>(path)
+    .then(
+      (value) => {
+        if (asked === era) kept.set(path, { value: structuredClone(value), at: Date.now(), era: asked })
+        return value
+      },
+      (e: unknown) => {
+        if (hit && unreachable(e)) return structuredClone(hit.value) as T
+        throw e
+      },
+    )
+    .finally(() => {
+      if (inFlight.get(path)?.promise === promise) inFlight.delete(path)
+    })
+  inFlight.set(path, { promise, era: asked })
+  return promise
+}
+
+export function forgetKept() {
+  kept.clear()
+  inFlight.clear()
+  staleAll()
+}
+
 export const api = {
   me: () => request<Me>('/api/me'),
   login: (username: string, password: string) =>
@@ -244,9 +301,9 @@ export const api = {
         body: JSON.stringify({ username, password }),
       }),
   },
-  day: (date: string) => request<DayView>(`/api/day/${date}`),
+  day: (date: string) => keep<DayView>(`/api/day/${date}`),
   planRange: (from: string, to: string) =>
-    request<{ days: Record<string, PlanEvent[]> }>(
+    keep<{ days: Record<string, PlanEvent[]> }>(
       `/api/plan/range?${new URLSearchParams({ from, to }).toString()}`,
     ),
   carry: (date: string) => request<Carried>(`/api/plan/${date}/carry`, { method: 'POST' }),
@@ -262,7 +319,7 @@ export const api = {
     request<{ event_id: number; date: string }>(`/api/events/${id}/move_tomorrow`, {
       method: 'POST',
     }),
-  tasks: () => request<TaskNode[]>('/api/tasks'),
+  tasks: () => keep<TaskNode[]>('/api/tasks'),
   addTask: (title: string, opts?: NewTaskOpts) =>
     request<TaskCreated>('/api/tasks', { method: 'POST', body: JSON.stringify({ title, ...opts }) }),
   // The server rejects unknown fields, and undefined keys drop out of the body,
@@ -277,7 +334,7 @@ export const api = {
   flattenTask: (id: number) =>
     request<FlattenResult>(`/api/tasks/${id}/flatten`, { method: 'POST' }),
   // Every state, so a caller that only wants the open ones says so itself.
-  goals: () => request<Goal[]>('/api/goals'),
+  goals: () => keep<Goal[]>('/api/goals'),
   addGoal: (fields: NewGoal) =>
     request<Goal>('/api/goals', { method: 'POST', body: JSON.stringify(fields) }),
   patchGoal: (id: number, patch: GoalPatch) =>
@@ -289,18 +346,18 @@ export const api = {
       body: JSON.stringify({ current, new: next }),
       quiet401: true,
     }),
-  llmKey: () => request<LlmKey | null>('/api/settings/llm-key'),
+  llmKey: () => keep<LlmKey | null>('/api/settings/llm-key'),
   // The model an OpenRouter key saved without one runs on; null when it must name one.
-  llmKeyDefault: () => request<{ model: string | null }>('/api/settings/llm-key/default'),
+  llmKeyDefault: () => keep<{ model: string | null }>('/api/settings/llm-key/default'),
   saveLlmKey: (kind: KeyKind, key: string, model: string, base_url: string) =>
     request<LlmKey>('/api/settings/llm-key', { method: 'PUT', body: JSON.stringify({ kind, key, model, base_url }) }),
   removeLlmKey: () => request<void>('/api/settings/llm-key', { method: 'DELETE' }),
-  tokens: () => request<Token[]>('/api/tokens'),
+  tokens: () => keep<Token[]>('/api/tokens'),
   createToken: (name: string) =>
     request<TokenCreated>('/api/tokens', { method: 'POST', body: JSON.stringify({ name }) }),
   revokeToken: (id: number) => request<void>(`/api/tokens/${id}`, { method: 'DELETE' }),
-  conversations: () => request<Conversation[]>('/api/conversations'),
-  triggerLog: () => request<{ events: TriggerLogEntry[] }>('/api/triggers').then((r) => r.events),
+  conversations: () => keep<Conversation[]>('/api/conversations'),
+  triggerLog: () => keep<{ events: TriggerLogEntry[] }>('/api/triggers').then((r) => r.events),
   renameConversation: (id: number, title: string) =>
     request<void>(`/api/conversations/${id}`, {
       method: 'PATCH',
@@ -327,10 +384,10 @@ export const api = {
           : { message, conversation_id: conversationId },
       ),
     }),
-  models: () => request<ModelOffer>('/api/models'),
+  models: () => keep<ModelOffer>('/api/models'),
   setConversationModel: (id: number, pick: ModelPick) =>
     request<ModelPick>(`/api/conversations/${id}/model`, { method: 'PUT', body: JSON.stringify(pick) }),
-  settings: () => request<Settings>('/api/settings'),
+  settings: (fresh = false) => keep<Settings>('/api/settings', fresh),
   presence: () => request<void>('/api/presence', { method: 'POST' }),
   // The server rejects unknown fields, so only the writable keys actually set go on the
   // wire. Bell toggles apply to the template the request leaves selected.
@@ -343,7 +400,7 @@ export const api = {
     if (alerts?.length) body.alerts = alerts
     return request<SettingsSaved>('/api/settings', { method: 'PUT', body: JSON.stringify(body) })
   },
-  aboutGet: () => request<AboutDoc>('/api/about'),
+  aboutGet: () => keep<AboutDoc>('/api/about'),
   debugPrompt: (kind: PromptKind) => request<BuiltPrompt>(`/api/debug/prompt?kind=${kind}`),
   // Blank content clears it.
   aboutPut: (content: string) =>
@@ -354,9 +411,9 @@ export const api = {
     if (params.q) search.set('q', params.q)
     else if (params.category) search.set('category', params.category)
     const query = search.toString()
-    return request<{ items: MemoryHit[] }>(`/api/memory${query ? `?${query}` : ''}`)
+    return keep<{ items: MemoryHit[] }>(`/api/memory${query ? `?${query}` : ''}`)
   },
-  memoryRead: (id: string) => request<MemoryFact>(`/api/memory/${encodeURIComponent(id)}`),
+  memoryRead: (id: string) => keep<MemoryFact>(`/api/memory/${encodeURIComponent(id)}`),
   memoryEdit: (id: string, patch: { summary?: string; body?: string }) =>
     request<Pick<MemoryFact, 'id' | 'category' | 'summary' | 'body' | 'created'>>(
       `/api/memory/${encodeURIComponent(id)}`,
@@ -369,9 +426,9 @@ export const api = {
     if (params.before) search.set('before', params.before)
     if (params.limit) search.set('limit', String(params.limit))
     const query = search.toString()
-    return request<InboxPage>(`/api/inbox${query ? `?${query}` : ''}`)
+    return keep<InboxPage>(`/api/inbox${query ? `?${query}` : ''}`)
   },
-  inboxRead: (id: number) => request<InboxItem>(`/api/inbox/${id}`),
+  inboxRead: (id: number) => keep<InboxItem>(`/api/inbox/${id}`),
   inboxRefresh: () =>
     request<{ requested_at: string }>('/api/inbox/refresh', { method: 'POST' }),
   vapidKey: () => request<{ key: string }>('/api/push/vapid_public_key'),
@@ -386,8 +443,8 @@ export const api = {
     }),
   voiceUnlink: () => request<void>('/api/voice/link', { method: 'DELETE' }),
   voiceTest: () => request<{ call_id: string }>('/api/voice/test', { method: 'POST' }),
-  voiceVoices: () => request<{ voices: VoiceChoice[] }>('/api/voice/voices'),
-  voiceMics: () => request<{ mics: Mic[] }>('/api/voice/mics'),
+  voiceVoices: () => keep<{ voices: VoiceChoice[] }>('/api/voice/voices'),
+  voiceMics: () => keep<{ mics: Mic[] }>('/api/voice/mics'),
   voiceMicSet: (client: string, patch: MicPatch) =>
     request<Mic>(`/api/voice/mics/${encodeURIComponent(client)}`, { method: 'PUT', body: JSON.stringify(patch) }),
   notifyTest: () => request<{ via: string }>('/api/notify/test', { method: 'POST' }),
@@ -415,12 +472,12 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ outcome, ...(discard && { discard: true }) }),
     }),
-  rounds: () => request<{ rounds: number }>('/api/sessions/today'),
+  rounds: () => keep<{ rounds: number }>('/api/sessions/today'),
   // Today's order, then the priority queue behind it.
-  candidates: (limit = 5) => request<QueueEntry[]>(`/api/tasks/candidates?limit=${limit}`),
+  candidates: (limit = 5) => keep<QueueEntry[]>(`/api/tasks/candidates?limit=${limit}`),
   setDayOrder: (date: string, task_ids: number[]) =>
     request<RunOrder>(`/api/day/${date}/order`, { method: 'PUT', body: JSON.stringify({ task_ids }) }),
-  calendar: () => request<{ entries: CalendarEntry[] }>('/api/calendar'),
+  calendar: () => keep<{ entries: CalendarEntry[] }>('/api/calendar'),
   addCalendarEntry: (fields: CalendarFields) =>
     request<CalendarEntry>('/api/calendar', { method: 'POST', body: JSON.stringify(fields) }),
   // The server rejects unknown fields and keeps whatever the patch leaves out; an empty
@@ -436,13 +493,13 @@ export const api = {
     request<void>(`/api/calendar/${id}/skip`, { method: 'POST', body: JSON.stringify({ date }) }),
   unskipCalendarDate: (id: number, date: string) =>
     request<void>(`/api/calendar/${id}/skip/${date}`, { method: 'DELETE' }),
-  shares: () => request<Share[]>('/api/shares'),
+  shares: () => keep<Share[]>('/api/shares'),
   createShare: (body: NewShare) => request<Share>('/api/shares', { method: 'POST', body: JSON.stringify(body) }),
   updateShare: (id: number, body: SharePatch) =>
     request<Share>(`/api/shares/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),
   revokeShare: (id: number) => request<void>(`/api/shares/${id}`, { method: 'DELETE' }),
-  shareThreads: (id: number) => request<ShareThread[]>(`/api/shares/${id}/threads`),
-  shareVisits: (id: number) => request<ShareVisit[]>(`/api/shares/${id}/visits`),
+  shareThreads: (id: number) => keep<ShareThread[]>(`/api/shares/${id}/threads`),
+  shareVisits: (id: number) => keep<ShareVisit[]>(`/api/shares/${id}/visits`),
   share: {
     info: (token: string) => request<ShareInfo>(`/api/share/${token}`, { quiet401: true }),
     messages: (token: string, thread: number) =>
@@ -465,7 +522,7 @@ export type FactorProof = { code: string } | { assertion: AssertionJSON } | Reco
 // Every mutating call carries the account password: adding or dropping a second
 // factor asks for it again, whatever the session already proved.
 export const security = {
-  state: () => request<SecurityState>(SECURITY),
+  state: () => keep<SecurityState>(SECURITY),
   challenge: () => request<RequestChallenge>(`${SECURITY}/challenge`, { method: 'POST' }),
   passkeyChallenge: (password: string, proof: FactorProof = {}) =>
     request<CreationChallenge>(`${SECURITY}/passkeys/challenge`, {

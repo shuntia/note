@@ -313,7 +313,7 @@ export function Settings({
     if (!invited) return
     const id = window.setInterval(() => {
       void api
-        .settings()
+        .settings(true)
         .then((s) => {
           const next = s.voice_link
           update((prev) =>

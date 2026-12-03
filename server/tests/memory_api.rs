@@ -42,6 +42,7 @@ async fn memory_routes_list_search_and_read() {
     assert_eq!(ids(&v), vec![dentist.clone(), tea.clone()]);
     assert_eq!(v["items"][0]["category"], "episodic");
     assert_eq!(v["items"][0]["summary"], "dentist visit");
+    assert!(v["items"][0]["created"].as_str().unwrap().parse::<jiff::Timestamp>().is_ok());
 
     let v = json(
         app.clone()

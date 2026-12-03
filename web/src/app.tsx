@@ -11,7 +11,7 @@ import {
   type ReactNode,
 } from 'react'
 import { flushSync } from 'react-dom'
-import { api, ApiError, setOnUnauthorized } from './api'
+import { api, ApiError, forgetKept, setOnUnauthorized, staleAll } from './api'
 import type { CallOpen } from './call/CallView'
 import { primeAudio } from './call/prime'
 import { chunk, whenIdle } from './chunk'
@@ -29,7 +29,7 @@ import { prefsFrom, readPrefs, writePrefs } from './prefs'
 import { startPresence } from './presence'
 import { readSession, stillEnding, widgetClock, writeSession, type FocusSession } from './session'
 import { notify, Toaster, type ToastAction } from './toast'
-import type { Me, SessionStart, Settings as SettingsData } from './types'
+import type { Me, SessionStart } from './types'
 import { Home } from './views/Home'
 import { connectEvents, onCallFrame } from './ws'
 import { deviceZone, zoneChange } from './zone'
@@ -55,19 +55,6 @@ const CHUNKS: Partial<Record<Tab, { preload: () => Promise<unknown>; ready: () =
   memory: Memory,
   settings: Settings,
   admin: Admin,
-}
-
-// Both of the shell's reads of the settings on sign-in ride on one request.
-let settingsInFlight: Promise<SettingsData> | null = null
-function sharedSettings(): Promise<SettingsData> {
-  if (settingsInFlight) return settingsInFlight
-  const request = api.settings()
-  settingsInFlight = request
-  const clear = () => {
-    if (settingsInFlight === request) settingsInFlight = null
-  }
-  request.then(clear, clear)
-  return request
 }
 
 // The deep link a push notification carries; the id of the thread it names.
@@ -110,6 +97,10 @@ type Layer = { id: number; tab: Tab }
 export function App() {
   // undefined = session check in flight; null = signed out
   const [me, setMe] = useState<Me | null | undefined>(undefined)
+  // What one account read is never served to the next.
+  useEffect(() => {
+    if (me === null) forgetKept()
+  }, [me])
   const [layer, setLayer] = useState<Layer>({ id: 0, tab: 'today' })
   const [leaving, setLeaving] = useState<Layer | null>(null)
   // true from the moment a turn starts until the arriving layer has settled
@@ -183,7 +174,13 @@ export function App() {
     viewIn(layerEls.current.get(layer.id), () => mine() && setTurning(false))
   }, [leaving, layer])
 
-  const onChanged = useMemo(() => trailing(() => setRefresh((n) => n + 1), 80), [])
+  const onChanged = useMemo(() => {
+    const bump = trailing(() => setRefresh((n) => n + 1), 80)
+    return () => {
+      staleAll()
+      bump()
+    }
+  }, [])
 
   const openTalk = useCallback(
     (draft: string) => {
@@ -334,7 +331,7 @@ export function App() {
 
   useEffect(() => {
     if (!me) return
-    sharedSettings()
+    api.settings()
       .then((s) => {
         writePrefs(prefsFrom(s))
         if (adoptLanguage(s.language)) location.reload()
@@ -349,7 +346,7 @@ export function App() {
       if (busy) return
       busy = true
       try {
-        const change = zoneChange(await sharedSettings(), deviceZone())
+        const change = zoneChange(await api.settings(), deviceZone())
         if (!change) return
         await api.saveSettings({ timezone: change.to })
         onChanged()

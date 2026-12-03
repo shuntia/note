@@ -37,6 +37,7 @@ pub struct QueryHit {
     pub id: String,
     pub category: String,
     pub summary: String,
+    pub created: String,
 }
 
 /// Distinguishes writes rejected by the supersede-never-delete rule from
@@ -144,9 +145,9 @@ fn locate(data_dir: &Path, user: &str, id: &str) -> Option<(PathBuf, bool)> {
 
 fn index_insert(conn: &Connection, user: &str, f: &MemoryFile, path: &Path) -> rusqlite::Result<()> {
     conn.execute(
-        "INSERT OR REPLACE INTO memory_index (user, id, category, summary, archived, path, until)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-        (user, &f.id, &f.category, &f.summary, i64::from(f.archived), path.to_string_lossy(), &f.until),
+        "INSERT OR REPLACE INTO memory_index (user, id, category, summary, archived, path, until, created)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+        (user, &f.id, &f.category, &f.summary, i64::from(f.archived), path.to_string_lossy(), &f.until, &f.created),
     )?;
     conn.execute("DELETE FROM memory_fts WHERE user = ?1 AND id = ?2", (user, &f.id))?;
     if !f.archived {
@@ -611,14 +612,14 @@ fn lexical_query(conn: &Connection, user: &str, q: &str, limit: i64) -> Result<V
         return Ok(vec![]);
     }
     let mut stmt = conn.prepare(
-        "SELECT f.id, i.category, i.summary
+        "SELECT f.id, i.category, i.summary, i.created
          FROM memory_fts f
          JOIN memory_index i ON i.user = f.user AND i.id = f.id
          WHERE memory_fts MATCH ?1 AND f.user = ?2 AND i.archived = 0 AND i.category != 'note'
          ORDER BY rank LIMIT ?3",
     )?;
     let rows = stmt.query_map((tokens.join(" OR "), user, limit), |r| {
-        Ok(QueryHit { id: r.get(0)?, category: r.get(1)?, summary: r.get(2)? })
+        Ok(QueryHit { id: r.get(0)?, category: r.get(1)?, summary: r.get(2)?, created: r.get(3)? })
     })?;
     Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
 }
@@ -647,14 +648,19 @@ fn vector_query(conn: &Connection, user: &str, qv: &[f32], limit: usize) -> Resu
 
 fn hit_for(conn: &Connection, user: &str, id: &str, lexical: &[QueryHit]) -> Result<QueryHit> {
     if let Some(h) = lexical.iter().find(|h| h.id == id) {
-        return Ok(QueryHit { id: h.id.clone(), category: h.category.clone(), summary: h.summary.clone() });
+        return Ok(QueryHit {
+            id: h.id.clone(),
+            category: h.category.clone(),
+            summary: h.summary.clone(),
+            created: h.created.clone(),
+        });
     }
-    let (category, summary) = conn.query_row(
-        "SELECT category, summary FROM memory_index WHERE user = ?1 AND id = ?2",
+    let (category, summary, created) = conn.query_row(
+        "SELECT category, summary, created FROM memory_index WHERE user = ?1 AND id = ?2",
         (user, id),
-        |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+        |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?)),
     )?;
-    Ok(QueryHit { id: id.to_string(), category, summary })
+    Ok(QueryHit { id: id.to_string(), category, summary, created })
 }
 
 /// Reciprocal rank fusion of the lexical and vector arms; degrades to the
@@ -714,12 +720,12 @@ pub fn list(
     limit: usize,
 ) -> Result<Vec<QueryHit>> {
     let mut stmt = conn.prepare(
-        "SELECT id, category, summary FROM memory_index
+        "SELECT id, category, summary, created FROM memory_index
          WHERE user = ?1 AND archived = 0 AND category != 'note' AND (?2 IS NULL OR category = ?2)
          ORDER BY rowid DESC LIMIT ?3",
     )?;
     let rows = stmt.query_map((user, category, limit as i64), |r| {
-        Ok(QueryHit { id: r.get(0)?, category: r.get(1)?, summary: r.get(2)? })
+        Ok(QueryHit { id: r.get(0)?, category: r.get(1)?, summary: r.get(2)?, created: r.get(3)? })
     })?;
     Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
 }

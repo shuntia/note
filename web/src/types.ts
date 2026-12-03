@@ -412,7 +412,7 @@ export type TotpEnrolment = {
   account: string
 }
 
-export type MemoryHit = { id: string; category: string; summary: string }
+export type MemoryHit = { id: string; category: string; summary: string; created: string }
 
 export type MemoryFact = {
   id: string

@@ -1,7 +1,68 @@
 import { afterEach, expect, test, vi } from 'vitest'
-import { api, ApiError } from './api'
+import { api, ApiError, forgetKept, staleAll } from './api'
 
-afterEach(() => vi.unstubAllGlobals())
+afterEach(() => {
+  vi.unstubAllGlobals()
+  forgetKept()
+})
+
+const answering = (...bodies: (unknown | Error)[]) => {
+  const fetch = vi.fn(async () => {
+    const next = bodies.shift()
+    if (next instanceof Error) throw next
+    if (typeof next === 'number') return new Response('{}', { status: next })
+    return new Response(JSON.stringify(next), { status: 200 })
+  })
+  vi.stubGlobal('fetch', fetch)
+  return fetch
+}
+
+test('a surface read is served again until something changes', async () => {
+  const fetch = answering({ items: [] }, { items: [{ id: 'a' }] })
+  expect(await api.memoryList({})).toEqual({ items: [] })
+  expect(await api.memoryList({})).toEqual({ items: [] })
+  expect(fetch).toHaveBeenCalledTimes(1)
+  staleAll()
+  expect(await api.memoryList({})).toEqual({ items: [{ id: 'a' }] })
+  expect(fetch).toHaveBeenCalledTimes(2)
+})
+
+test('a write makes every kept read stale', async () => {
+  const fetch = answering([], {}, [{ id: 1 }])
+  await api.tasks()
+  await api.patchTask(1, { notes: 'x' })
+  expect(await api.tasks()).toEqual([{ id: 1 }])
+  expect(fetch).toHaveBeenCalledTimes(3)
+})
+
+test('a read that cannot reach the server serves what was kept', async () => {
+  answering([{ id: 1 }], new TypeError('offline'), 502)
+  await api.goals()
+  staleAll()
+  expect(await api.goals()).toEqual([{ id: 1 }])
+  expect(await api.goals()).toEqual([{ id: 1 }])
+})
+
+test('a refusal is not papered over with what was kept', async () => {
+  answering([{ id: 1 }], 404)
+  await api.goals()
+  staleAll()
+  await expect(api.goals()).rejects.toBeInstanceOf(ApiError)
+})
+
+test('a kept read cannot be changed through what a caller was handed', async () => {
+  answering([{ id: 1 }])
+  const first = await api.goals()
+  first.push({ id: 2 } as never)
+  expect(await api.goals()).toEqual([{ id: 1 }])
+})
+
+test('a watcher asks the server past what is kept', async () => {
+  const fetch = answering({ a: 1 }, { a: 2 })
+  await api.settings()
+  expect(await api.settings(true)).toEqual({ a: 2 })
+  expect(fetch).toHaveBeenCalledTimes(2)
+})
 
 test('a memory edit patches the fact and forgetting deletes it', async () => {
   const fetch = vi.fn(async () => new Response(null, { status: 204 }))
