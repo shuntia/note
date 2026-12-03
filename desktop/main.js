@@ -766,13 +766,18 @@ function widgetBounds() {
 
 function placeWidget() {
   if (!widgetWin || widgetWin.isDestroyed()) return
-  const { x, y } = widgetBounds()
-  widgetWin.setPosition(x, y)
+  widgetWin.setBounds(widgetBounds())
 }
 
-// Clicks outside the shape fall through to whatever is underneath.
+// Clicks outside the shape fall through to whatever is underneath. Only Linux honours a window shape
+// on a transparent window; elsewhere the window ignores the mouse at rest but still forwards its moves,
+// so hovering the disc reaches the page and widens it.
 function shapeWidget() {
   if (!widgetWin || widgetWin.isDestroyed()) return
+  if (process.platform !== 'linux') {
+    widgetWin.setIgnoreMouseEvents(!widgetWide, { forward: true })
+    return
+  }
   const disc = { x: widgetSide === 'left' ? WIDGET_WIDE - WIDGET_DISC : 0, y: 0, width: WIDGET_DISC, height: WIDGET_DISC }
   try {
     widgetWin.setShape([widgetWide ? { x: 0, y: 0, width: WIDGET_WIDE, height: WIDGET_DISC } : disc])
