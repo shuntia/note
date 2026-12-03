@@ -44,7 +44,8 @@ jobs:
               echo "release=none" >> "$GITHUB_OUTPUT"
               echo "No commits since $last."
             else
-              echo "version=$base-nightly.$(date -u +%Y%m%d%H%M)" >> "$GITHUB_OUTPUT"
+              # Minutes since the epoch: Squirrel drops the prerelease's dots and reads its digits as an Int32.
+              echo "version=$base-nightly.$(( $(date -u +%s) / 60 ))" >> "$GITHUB_OUTPUT"
               echo "release=nightly" >> "$GITHUB_OUTPUT"
             fi
           else

@@ -87,6 +87,7 @@ const STRINGS = {
     nightly: 'Nightly builds',
     checkUpdates: 'Check for updates',
     restartToUpdate: 'Restart to update',
+    updateReady: 'A new version is ready. Click to restart.',
     settings: 'Settings…',
     trayHint: 'Note keeps running in the tray.',
     openLink: 'Open in browser',
@@ -120,6 +121,7 @@ const STRINGS = {
     nightly: 'ナイトリービルド',
     checkUpdates: 'アップデートを確認',
     restartToUpdate: '再起動してアップデート',
+    updateReady: '新しいバージョンを準備しました。クリックで再起動します。',
     settings: '設定…',
     trayHint: 'Noteはトレイで動作を続けます。',
     openLink: 'ブラウザで開く',
@@ -1116,11 +1118,24 @@ const updates = updateMode({
 const selfUpdating = updates === 'self' || updates === 'squirrel'
 const nightlyOn = () => followsNightly(readJson(configPath()).nightly, app.getVersion())
 
+let updateNotice = null
+
 function readyToInstall() {
+  const first = !updateReady
   updateReady = true
   Menu.setApplicationMenu(appMenu())
   refreshTray()
   installWhenHidden()
+  if (first) noticeUpdate()
+}
+
+// Skipped when the window is closed and the update is about to go in quietly anyway.
+function noticeUpdate() {
+  if (!Notification.isSupported()) return
+  if (!win?.isVisible() && installsQuietly({ platform: process.platform, env: process.env })) return
+  updateNotice = new Notification({ title: 'Note', body: s('updateReady') })
+  updateNotice.on('click', installUpdate)
+  updateNotice.show()
 }
 
 function startUpdates() {
