@@ -188,7 +188,9 @@ impl Language {
         let kokoro = set.kokoro.as_ref().map(|model| kokoro_slot(code, model, device));
         let tts = match (&kokoro, &set.kokoro, &set.tts_sidecar) {
             (Some(slot), Some(model), _) => {
-                slot.hold().ok_or_else(|| anyhow!("loading the voice failed"))?;
+                for file in [&model.model, &model.voices, &model.tokens, &model.data_dir] {
+                    anyhow::ensure!(file.exists(), "the {code} Kokoro is missing {}", file.display());
+                }
                 let renderer = Arc::new(LazyKokoro(slot.clone()));
                 BaseVoice::Kokoro(Arc::new(ChunkedBackend::new(KOKORO, "Kokoro", renderer, kokoro_voices(code, model))))
             }
@@ -245,14 +247,20 @@ impl SpeechEngines for Engines {
 
     fn reap(&self, idle: std::time::Duration) {
         let now = std::time::Instant::now();
+        let mut freed = false;
         for (code, l) in &self.languages {
             if l.recognizer.reap(idle, now) {
                 eprintln!("voice: {code} STT unloaded after {idle:.0?} unused");
+                freed = true;
             }
             let kokoro = l.kokoro.as_ref().filter(|_| !l.recognizer.in_use());
             if kokoro.is_some_and(|k| k.reap(idle, now)) {
                 eprintln!("voice: {code} Kokoro unloaded after {idle:.0?} unused");
+                freed = true;
             }
+        }
+        if freed {
+            release_freed_heap();
         }
     }
 
@@ -323,6 +331,17 @@ fn make_stt(recognizer: &Arc<Recognizer>) -> Box<dyn SpeechToText> {
     match recognizer.as_ref() {
         Recognizer::Online(r) => Box::new(SherpaStt::new(r.clone())),
         Recognizer::Offline(r) => Box::new(OfflineStt::new(r.clone())),
+    }
+}
+
+/// Hands the heap an unloaded model leaves behind back to the OS; glibc keeps it otherwise.
+fn release_freed_heap() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    {
+        unsafe extern "C" {
+            fn malloc_trim(pad: usize) -> i32;
+        }
+        unsafe { malloc_trim(0) };
     }
 }
 
@@ -723,13 +742,14 @@ mod tests {
         out.lines().find(|l| l.starts_with(&format!("{me},"))).map_or("none".into(), |l| format!("{} MiB", l[me.len() + 1..].trim()))
     }
 
-    /// Prints each language's load time and the process's VRAM with only Kokoro in, with a call's
+    /// Prints each language's load time and the process's VRAM with nothing in, with a call's
     /// recognizer in, after the recognizer is dropped, and with Kokoro dropped too.
     #[test]
     #[ignore = "needs NOTE_VOICE_MODELS and a GPU"]
     fn models_load_on_demand_and_unloading_frees_their_vram() {
         let e = Engines::load(&models().unwrap(), Device::Auto).unwrap();
-        println!("idle, Kokoro only: {}", vram_mib());
+        assert!(!e.languages["en"].kokoro.as_ref().unwrap().loaded());
+        println!("idle at start: {}", vram_mib());
         for language in ["en", "ja", "en"] {
             let start = std::time::Instant::now();
             let stt = e.stt(language).unwrap();
