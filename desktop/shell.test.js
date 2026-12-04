@@ -48,3 +48,28 @@ test('spellcheck takes the wanted languages the platform has', () => {
   assert.deepEqual(spellLanguages(['en-GB', 'ja-JP'], ['en-US', 'ja']), ['en-GB', 'ja-JP'])
   assert.deepEqual(spellLanguages([], ['en-US']), [])
 })
+
+test('shell binds are canonical chords or F keys', () => {
+  const { accelerator } = require('./shell')
+  assert.equal(accelerator('Shift+CommandOrControl+K'), 'CommandOrControl+Shift+K')
+  assert.equal(accelerator('Alt+Space'), 'Alt+Space')
+  assert.equal(accelerator('F9'), 'F9')
+  assert.equal(accelerator('K'), null)
+  assert.equal(accelerator('Shift+K'), null)
+  assert.equal(accelerator('Ctrl+Ctrl+K'), null)
+  assert.equal(accelerator('Hyper+K'), null)
+  assert.equal(accelerator('CommandOrControl+'), null)
+  assert.equal(accelerator(42), null)
+})
+
+test('saved binds fall back to the defaults, and null stays unbound', () => {
+  const { BIND_DEFAULTS, shellBinds, acceleratorLabel } = require('./shell')
+  assert.deepEqual(shellBinds(undefined), BIND_DEFAULTS)
+  const binds = shellBinds({ launcher: 'Alt+Space', quit: null, settings: 'nonsense', extra: 'Alt+X' })
+  assert.equal(binds.launcher, 'Alt+Space')
+  assert.equal(binds.quit, null)
+  assert.equal(binds.settings, BIND_DEFAULTS.settings)
+  assert.equal('extra' in binds, false)
+  assert.equal(acceleratorLabel('CommandOrControl+Shift+Space', 'darwin'), '⌘⇧Space')
+  assert.equal(acceleratorLabel('CommandOrControl+Shift+Space', 'linux'), 'Ctrl+Shift+Space')
+})

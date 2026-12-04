@@ -1,5 +1,6 @@
 // What the Electron shell's preload exposes; absent in a browser.
 // Absent from builds older than the method.
+import type { Binds, DesktopAction } from './keys'
 import type { WidgetClock } from './session'
 
 // `launcher` is the shortcut that opens the launcher, null when another app holds it.
@@ -10,6 +11,9 @@ export type ShellSettings = {
   nightly: boolean | null
   launcher?: string | null
   widgetCorner?: WidgetCorner | 'free'
+  binds?: Binds<DesktopAction>
+  // The launcher's bind is held by another app.
+  launcherTaken?: boolean
 }
 export type WidgetAction = 'pause' | 'resume' | 'skipBreak' | 'stop'
 export type ShellAbout = { version: string; server: string | null }
@@ -29,6 +33,8 @@ export type NoteDesktop = {
     key: K,
     value: K extends 'widgetCorner' ? WidgetCorner : boolean,
   ): Promise<ShellSettings | null>
+  // `ok` is false when the system refused the bind; `settings` holds what is in force.
+  bind?(action: DesktopAction, accel: string | null): Promise<{ ok: boolean; settings: ShellSettings } | null>
   changeServer?(): void
   inCall?(on: boolean): void
   widget?(): void

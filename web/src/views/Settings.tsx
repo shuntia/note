@@ -29,6 +29,7 @@ import { SkyStrip } from './settings/SkyStrip'
 import { SettingsContext, ToggleSetting, type SaveSettings } from './settings/ToggleSetting'
 import { TokensSection } from './settings/TokensSection'
 import { DayBoundsRow, DeliveryRow, FineTuningRow, PatienceRow, ReplyRow, ReviewRow, SessionLimitsRow } from './settings/TuningRows'
+import { KeysSection } from './settings/KeysSection'
 import { KeySection, keyHint } from './settings/KeySection'
 import { MAX_TRIGGERS_PER_DAY, triggersFromInput, triggersLabel, UNLIMITED } from './settings/triggers'
 
@@ -974,6 +975,9 @@ export function Settings({
           </FoldRow>
           <FoldRow label={t('settings.appearance')} open={open === 'appearance'} onToggle={fold('appearance')}>
             {open === 'appearance' && <AppearanceSection />}
+          </FoldRow>
+          <FoldRow label={t('settings.keys')} open={open === 'keys'} onToggle={fold('keys')}>
+            {open === 'keys' && <KeysSection />}
           </FoldRow>
           {settings && (
             <FoldRow

@@ -74,7 +74,7 @@ export function ComputerGroup() {
           <CornerPicker value={settings.widgetCorner} onPick={place} />
         </div>
       )}
-      {settings?.launcher && (
+      {settings?.launcher && !shell.bind && (
         <div className="set-row">
           <span className="set-row-body">
             <span className="set-label">{t('settings.computer.launcher')}</span>

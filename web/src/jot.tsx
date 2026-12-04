@@ -7,6 +7,7 @@ import {
   type FormEvent,
   type MouseEvent,
 } from 'react'
+import { chorded, comboOf, typing, useWebBind } from './keys'
 import { Markdown } from './markdown'
 import { fold, settle, unfold } from './motion-gsap'
 import { doing } from './receipts'
@@ -81,6 +82,7 @@ export function Jot({
   const [busy, setBusy] = useState(false)
   const [live, setLive] = useState<Live>(QUIET)
 
+  const bind = useWebBind('jot')
   const wrap = useRef<HTMLDivElement>(null)
   const panel = useRef<HTMLDivElement>(null)
   const input = useRef<HTMLInputElement>(null)
@@ -128,18 +130,17 @@ export function Jot({
   }, [lines])
 
   useEffect(() => {
+    if (!bind) return
     const onKey = (e: KeyboardEvent) => {
-      if (e.key !== 'n' || e.ctrlKey || e.metaKey || e.altKey || e.defaultPrevented) return
-      const el = e.target as HTMLElement | null
-      const tag = el?.tagName
-      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || el?.isContentEditable) return
+      if (e.defaultPrevented || e.isComposing || comboOf(e) !== bind) return
+      if (!chorded(bind) && typing(e.target)) return
       e.preventDefault()
-      returnTo.current = el
+      returnTo.current = e.target as HTMLElement | null
       input.current?.focus()
     }
     document.addEventListener('keydown', onKey)
     return () => document.removeEventListener('keydown', onKey)
-  }, [])
+  }, [bind])
 
   useEffect(() => {
     if (!open) return

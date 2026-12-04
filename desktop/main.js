@@ -23,7 +23,20 @@ const os = require('node:os')
 const path = require('node:path')
 const { pauseOthers } = require('./media')
 const { normalizeServerUrl, resolveServerUrl } = require('./server-url')
-const { LAUNCHER_HEIGHT, centerTop, clampZoom, cornerBounds, launcherHeight, micSettingsUrl, ringInfo, spellLanguages } = require('./shell')
+const {
+  BIND_DEFAULTS,
+  LAUNCHER_HEIGHT,
+  accelerator,
+  acceleratorLabel,
+  centerTop,
+  clampZoom,
+  cornerBounds,
+  launcherHeight,
+  micSettingsUrl,
+  ringInfo,
+  shellBinds,
+  spellLanguages,
+} = require('./shell')
 const {
   CHECK_EVERY_MS,
   QUIET_RELAUNCH_MS,
@@ -951,6 +964,8 @@ const shellSettings = () => ({
   nightly: selfUpdating ? nightlyOn() : null,
   launcher: shortcutLabel(),
   widgetCorner: widgetCorner(),
+  binds: binds(),
+  launcherTaken: shortcutTaken,
 })
 
 ipcMain.handle('desktop:about', (event) => (fromApp(event) ? { version: app.getVersion(), server: appUrl?.host ?? null } : null))
@@ -960,6 +975,13 @@ ipcMain.on('desktop:show', (event) => {
 })
 
 ipcMain.handle('desktop:settings', (event) => (fromApp(event) ? shellSettings() : null))
+
+ipcMain.handle('desktop:bind', (event, action, raw) => {
+  if (!fromApp(event) || !Object.hasOwn(BIND_DEFAULTS, action)) return null
+  const accel = raw === null ? null : accelerator(raw)
+  if (raw !== null && !accel) return { ok: false, settings: shellSettings() }
+  return { ok: rebind(action, accel), settings: shellSettings() }
+})
 
 ipcMain.handle('desktop:shown', (event) => (fromApp(event) ? win.isVisible() : null))
 
@@ -1347,16 +1369,19 @@ function createTray() {
 }
 
 function appMenu() {
-  const zoom = (name, accelerator, click, extra = {}) => ({ label: s(name), accelerator, click, ...extra })
+  const keys = binds()
+  const zoom = (name, click, extra = {}) => ({ label: s(name), accelerator: keys[name] ?? undefined, click, ...extra })
   const view = [
     { ...role('reload'), label: s('reload') },
     { ...role('forceReload'), label: s('forceReload') },
     ...(dev ? [role('toggleDevTools')] : []),
     { type: 'separator' },
-    zoom('resetZoom', 'CommandOrControl+0', () => setZoom(0)),
-    zoom('zoomIn', 'CommandOrControl+Plus', () => zoomBy(ZOOM_STEP)),
-    zoom('zoomIn', 'CommandOrControl+=', () => zoomBy(ZOOM_STEP), { visible: false }),
-    zoom('zoomOut', 'CommandOrControl+-', () => zoomBy(-ZOOM_STEP)),
+    zoom('resetZoom', () => setZoom(0)),
+    zoom('zoomIn', () => zoomBy(ZOOM_STEP)),
+    ...(keys.zoomIn === BIND_DEFAULTS.zoomIn
+      ? [{ label: s('zoomIn'), accelerator: 'CommandOrControl+=', click: () => zoomBy(ZOOM_STEP), visible: false }]
+      : []),
+    zoom('zoomOut', () => zoomBy(-ZOOM_STEP)),
     { type: 'separator' },
     role('togglefullscreen'),
   ]
@@ -1370,7 +1395,7 @@ function appMenu() {
       submenu: [
         {
           label: s('settings'),
-          accelerator: 'CommandOrControl+,',
+          accelerator: keys.settings ?? undefined,
           enabled: Boolean(appUrl),
           click: () => {
             showWindow()
@@ -1381,7 +1406,7 @@ function appMenu() {
         { type: 'separator' },
         ...updateItems(),
         { role: 'close', label: s('close') },
-        { label: s('quit'), accelerator: 'CommandOrControl+Q', click: () => app.quit() },
+        { label: s('quit'), accelerator: keys.quit ?? undefined, click: () => app.quit() },
       ],
     },
     { label: s('edit'), submenu: edit },
@@ -1390,19 +1415,39 @@ function appMenu() {
   ])
 }
 
-const LAUNCHER_SHORTCUT = 'CommandOrControl+Shift+Space'
+const binds = () => shellBinds(readState().binds)
 let shortcutTaken = false
 
-function registerShortcut() {
+function registerShortcut(accel) {
+  if (!accel) return true
   try {
-    return globalShortcut.register(LAUNCHER_SHORTCUT, toggleLauncher)
+    return globalShortcut.register(accel, toggleLauncher)
   } catch {
     return false
   }
 }
 
-const shortcutLabel = () =>
-  shortcutTaken ? null : process.platform === 'darwin' ? '⌘⇧Space' : 'Ctrl+Shift+Space'
+const shortcutLabel = () => {
+  const accel = binds().launcher
+  return shortcutTaken || !accel ? null : acceleratorLabel(accel, process.platform)
+}
+
+// The launcher's new bind holds only if the system grants it; a refused one leaves the old in place.
+function rebind(action, accel) {
+  const old = binds()
+  if (old[action] === accel) return true
+  if (action === 'launcher') {
+    if (old.launcher && !shortcutTaken) globalShortcut.unregister(old.launcher)
+    if (!registerShortcut(accel)) {
+      shortcutTaken = !registerShortcut(old.launcher)
+      return false
+    }
+    shortcutTaken = false
+  }
+  writeState({ binds: { ...(readState().binds ?? {}), [action]: accel } })
+  Menu.setApplicationMenu(appMenu())
+  return true
+}
 
 // Windows shows an app's notifications only under the id its installer gave the shortcut.
 if (process.platform === 'win32') app.setAppUserModelId(APP_ID)
@@ -1445,7 +1490,7 @@ if (handleSquirrelEvent() || !app.requestSingleInstanceLock()) {
     })
     if (server) appUrl = new URL(server.url)
     initAutostart()
-    shortcutTaken = !registerShortcut()
+    shortcutTaken = !registerShortcut(binds().launcher)
     powerMonitor.on('resume', resumed)
     createTray()
     startUpdates()

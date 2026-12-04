@@ -53,4 +53,66 @@ function spellLanguages(available, wanted) {
   return picked
 }
 
-module.exports = { LAUNCHER_HEIGHT, centerTop, clampZoom, cornerBounds, launcherHeight, micSettingsUrl, ringInfo, spellLanguages }
+// Binds are accelerators in one canonical modifier order, matching what the page records.
+const MODIFIERS = ['CommandOrControl', 'Ctrl', 'Super', 'Alt', 'Shift']
+const NAMED_KEYS = new Set([
+  'Space', 'Tab', 'Enter', 'Backspace', 'Delete', 'Insert', 'Home', 'End', 'PageUp', 'PageDown',
+  'Up', 'Down', 'Left', 'Right', 'Plus', ',', '-', '=', '.', '/', ';', "'", '[', ']', '\\', '`',
+])
+
+const BIND_DEFAULTS = {
+  launcher: 'CommandOrControl+Shift+Space',
+  settings: 'CommandOrControl+,',
+  zoomIn: 'CommandOrControl+Plus',
+  zoomOut: 'CommandOrControl+-',
+  resetZoom: 'CommandOrControl+0',
+  quit: 'CommandOrControl+Q',
+}
+
+/** `raw` as a canonical accelerator a shell bind may take (a chord, or an F key), else null. */
+function accelerator(raw) {
+  if (typeof raw !== 'string' || !raw) return null
+  const parts = raw.split('+')
+  const key = parts.pop()
+  const fKey = /^F([1-9]|1[0-9]|2[0-4])$/.test(key)
+  if (!(/^[A-Z0-9]$/.test(key) || fKey || NAMED_KEYS.has(key))) return null
+  if (parts.some((p) => !MODIFIERS.includes(p)) || new Set(parts).size !== parts.length) return null
+  if (!fKey && !parts.some((p) => p !== 'Shift')) return null
+  return [...MODIFIERS.filter((m) => parts.includes(m)), key].join('+')
+}
+
+/** The saved binds over the defaults; null keeps an action unbound. */
+function shellBinds(saved) {
+  const out = { ...BIND_DEFAULTS }
+  if (!saved || typeof saved !== 'object') return out
+  for (const action of Object.keys(BIND_DEFAULTS)) {
+    if (!(action in saved)) continue
+    out[action] = saved[action] === null ? null : accelerator(saved[action]) ?? BIND_DEFAULTS[action]
+  }
+  return out
+}
+
+const SHOWN = { CommandOrControl: ['Ctrl', '⌘'], Ctrl: ['Ctrl', '⌃'], Super: ['Super', '⌘'], Alt: ['Alt', '⌥'], Shift: ['Shift', '⇧'], Plus: ['+', '+'] }
+
+function acceleratorLabel(accel, platform) {
+  const mac = platform === 'darwin'
+  return accel
+    .split('+')
+    .map((p) => SHOWN[p]?.[mac ? 1 : 0] ?? p)
+    .join(mac ? '' : '+')
+}
+
+module.exports = {
+  BIND_DEFAULTS,
+  LAUNCHER_HEIGHT,
+  accelerator,
+  acceleratorLabel,
+  shellBinds,
+  centerTop,
+  clampZoom,
+  cornerBounds,
+  launcherHeight,
+  micSettingsUrl,
+  ringInfo,
+  spellLanguages,
+}
