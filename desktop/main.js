@@ -316,8 +316,8 @@ function writeShortcuts(withDesktop) {
     appUserModelId: APP_ID,
     description: 'Note',
   }
-  shell.writeShortcutLink(menu, 'replace', link)
-  if (withDesktop) shell.writeShortcutLink(desktop, 'replace', link)
+  shell.writeShortcutLink(menu, 'create', link)
+  if (withDesktop) shell.writeShortcutLink(desktop, 'create', link)
 }
 
 // Squirrel runs the new version with one of these flags and waits for it to exit. The shortcuts are
