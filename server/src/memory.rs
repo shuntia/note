@@ -624,6 +624,36 @@ fn lexical_query(conn: &Connection, user: &str, q: &str, limit: i64) -> Result<V
     Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
 }
 
+/// The user's live facts, as `(id, summary)`, titled nearly like `title` or
+/// embedded within `vector_pct` percent cosine of `vector`.
+pub fn alike(conn: &Connection, user: &str, title: &str, vector: Option<&[f32]>, title_pct: u32, vector_pct: u32) -> Result<Vec<(String, String)>> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT i.id, i.summary, v.vector
+         FROM memory_index i
+         LEFT JOIN memory_vectors v ON v.user = i.user AND v.id = i.id
+         WHERE i.user = ?1 AND i.archived = 0 AND i.category != 'note'
+         ORDER BY i.created",
+    )?;
+    let rows = stmt.query_map([user], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, Option<Vec<u8>>>(2)?)))?;
+    let floor = vector_pct as f32 / 100.0;
+    let mut out = Vec::new();
+    for row in rows {
+        let (id, summary, blob) = row?;
+        let close = match (vector, blob) {
+            (Some(qv), Some(b)) => cosine(qv, &blob_to_vec(&b)) >= floor,
+            _ => false,
+        };
+        if close || crate::similar::near(&summary, title, title_pct) {
+            out.push((id, summary));
+        }
+    }
+    Ok(out)
+}
+
+pub fn vectors_alike(a: &[f32], b: &[f32], pct: u32) -> bool {
+    cosine(a, b) >= pct as f32 / 100.0
+}
+
 /// Ids of the user's live facts by cosine similarity, best first.
 fn vector_query(conn: &Connection, user: &str, qv: &[f32], limit: usize) -> Result<Vec<String>> {
     let mut stmt = conn.prepare(

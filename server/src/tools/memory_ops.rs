@@ -247,6 +247,15 @@ struct Item {
     until: Option<String>,
     there: jiff::tz::TimeZone,
     new: bool,
+    /// Memories the model has seen and says this one is not.
+    distinct_from: Vec<String>,
+}
+
+/// A fact this call made, for the guard against saving it twice.
+struct Made {
+    r: Ref,
+    title: String,
+    vector: Option<Vec<f32>>,
 }
 
 struct Writer<'a> {
@@ -254,9 +263,14 @@ struct Writer<'a> {
     ctx: &'a ToolCtx<'a>,
     env: Envelope,
     tz: jiff::tz::TimeZone,
+    made: Vec<Made>,
 }
 
-impl Writer<'_> {
+impl<'a> Writer<'a> {
+    fn new(conn: &'a Connection, ctx: &'a ToolCtx<'a>) -> Self {
+        Writer { conn, ctx, env: Envelope::default(), tz: super::task_ops::user_tz(ctx), made: Vec::new() }
+    }
+
     fn saved(&mut self, r: &Ref, id: &str, title: &str, kind: &str, op: &str) -> &mut Value {
         self.env.saved.push(json!({ "ref": r.0, "id": id, "title": title, "kind": kind, "op": op }));
         self.env.saved.last_mut().expect("just pushed")
@@ -316,10 +330,18 @@ impl Writer<'_> {
         }
         let until = text(&mut o, &["until", "end", "expires", "expires_on"]);
         let new = o.take(&["new", "also"]).and_then(|v| loose::boolean(&v)).unwrap_or(false);
+        let mut distinct_from = Vec::new();
+        if let Some(v) = o.take(&["distinct_from", "not_same_as"]) {
+            let given = loose::list(v);
+            distinct_from = given.iter().filter_map(loose::text).map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
+            if distinct_from.len() < given.len() {
+                self.env.ignored(Some(r), "distinct_from", "distinct_from lists memory ids");
+            }
+        }
         for field in o.rest() {
             self.env.ignored(Some(r), &field, "not a memory field");
         }
-        Some(Item { id, supersedes, kind, title, body, from, until, there, new })
+        Some(Item { id, supersedes, kind, title, body, from, until, there, new, distinct_from })
     }
 
     /// A long-term memory's until as `YYYY-MM-DD`: `Some(None)` clears it.
@@ -418,12 +440,46 @@ impl Writer<'_> {
             }
         };
         let (title, body) = self.fit_title(r, title, item.body);
+        if self.repeats(r, &title, vector, &item.distinct_from)? {
+            return Ok(());
+        }
         let until = self.fact_until(r, item.until.as_deref()).flatten();
         let fact = memory::Fact { category: kind, summary: &title, body: body.as_deref().unwrap_or(""), until: until.as_deref() };
         let id = memory::add_until(self.conn, self.ctx.data_dir, self.ctx.username, &fact, vector).map_err(internal)?;
+        self.made.push(Made { r: r.clone(), title: title.clone(), vector: vector.map(<[f32]>::to_vec) });
         self.record_source(&id)?;
         self.saved(r, &id, &memory::one_line(&title), kind, "created");
         Ok(())
+    }
+
+    /// Refuses a new fact alike to a live one `distinct_from` does not name, or
+    /// to one this call already made.
+    fn repeats(&mut self, r: &Ref, title: &str, vector: Option<&[f32]>, distinct_from: &[String]) -> Result<bool, ToolError> {
+        let tuning = crate::tuning::of(self.ctx.config_dir, self.ctx.username);
+        let (title_pct, vector_pct) = (tuning.dup_title_pct(), tuning.dup_memory_pct());
+        let earlier = self.made.iter().find(|m| {
+            crate::similar::near(&m.title, title, title_pct)
+                || matches!((vector, &m.vector), (Some(a), Some(b)) if memory::vectors_alike(a, b, vector_pct))
+        });
+        if let Some(m) = earlier {
+            let why = format!("{title:?} repeats {} {:?} of this call; save it once", m.r.0, m.title);
+            self.env.refused(r, why);
+            return Ok(true);
+        }
+        let unnamed: Vec<(String, String)> = memory::alike(self.conn, self.ctx.username, title, vector, title_pct, vector_pct)
+            .map_err(internal)?
+            .into_iter()
+            .filter(|(id, _)| !distinct_from.contains(id))
+            .collect();
+        if unnamed.is_empty() {
+            return Ok(false);
+        }
+        let listed = unnamed.iter().map(|(id, s)| format!("{id} {:?}", memory::one_line(s))).collect::<Vec<_>>().join(", ");
+        let ids = unnamed.iter().map(|(id, _)| format!("{id:?}")).collect::<Vec<_>>().join(", ");
+        self.env.refused(r, format!(
+            "{title:?} is close to memory {listed}; change that one by id, replace it with supersedes, or add distinct_from: [{ids}] if this is another"
+        ));
+        Ok(true)
     }
 
     fn add_note(&mut self, r: &Ref, item: Item) -> Result<(), ToolError> {
@@ -624,7 +680,7 @@ impl Writer<'_> {
 pub fn save(conn: &Connection, ctx: &ToolCtx, raw: &str) -> Result<Value, ToolError> {
     let mut o = Obj::new(loose::args(raw)?);
     let (items, warning) = loose::items(&mut o, ITEMS, ITEM_ALIASES, ITEM_FIELDS);
-    let mut w = Writer { conn, ctx, env: Envelope::default(), tz: super::task_ops::user_tz(ctx) };
+    let mut w = Writer::new(conn, ctx);
     if let Some(warning) = warning {
         w.env.warn(warning);
     }
@@ -687,7 +743,7 @@ pub fn remove(conn: &Connection, ctx: &ToolCtx, raw: &str) -> Result<Value, Tool
 /// short `items` list.
 pub fn note_save(conn: &Connection, ctx: &ToolCtx, raw: &str) -> Result<Value, ToolError> {
     let mut o = Obj::new(loose::args(raw)?);
-    let mut w = Writer { conn, ctx, env: Envelope::default(), tz: super::task_ops::user_tz(ctx) };
+    let mut w = Writer::new(conn, ctx);
     let items = if o.has(&["items", "notes", "list"]) {
         let (items, warning) = loose::items(&mut o, ITEMS, &["notes", "list"], &["title", "id", "from", "until"]);
         if let Some(warning) = warning {
@@ -817,6 +873,29 @@ mod tests {
         assert_eq!(out["total"], 0);
         assert!(out["warnings"].is_array());
         assert_eq!(talk(&conn, &tmp, "memory_find", json!({}))["items"][0]["id"], coffee.as_str());
+    }
+
+    #[test]
+    fn a_memory_alike_to_a_live_one_waits_for_distinct_from_to_name_it() {
+        let (conn, tmp) = env();
+        let tea = id(&talk(&conn, &tmp, "memory_save", json!({"items": [{"title": "Prefers green tea in the morning"}]})), 0);
+        let out = talk(&conn, &tmp, "memory_save", json!({"items": [{"title": "prefers green tea in the mornings"}]}));
+        assert_eq!(out["ok"], false, "{out}");
+        assert!(out["refused"][0]["why"].as_str().unwrap().contains(&format!("distinct_from: [{tea:?}]")), "{out}");
+        let out = talk(&conn, &tmp, "memory_save", json!({"items": [{"title": "prefers green tea in the mornings", "distinct_from": [tea]}]}));
+        assert_eq!(out["saved"][0]["op"], "created", "{out}");
+        let out = talk(&conn, &tmp, "memory_save", json!({"items": [{"title": "Allergic to peanuts"}, {"title": "allergic to peanuts!"}]}));
+        assert_eq!(out["refused"][0]["ref"], "1", "{out}");
+    }
+
+    #[test]
+    fn a_memory_embedded_close_to_a_live_one_is_refused_whatever_its_title() {
+        let (conn, tmp) = env();
+        let with = |v: Vec<f32>| ToolCtx { vectors: PreparedVectors { facts: vec![Some(v)], ..PreparedVectors::default() }, ..ctx(&tmp) };
+        let save = |c: &ToolCtx, title: &str| dispatch(&conn, c, SessionKind::Talk, "memory_save", &json!({"items": [{"title": title}]}).to_string()).unwrap();
+        assert_eq!(save(&with(vec![1.0, 0.0]), "Runs on weekday mornings")["ok"], true);
+        assert_eq!(save(&with(vec![0.99, 0.05]), "Jogs before work")["ok"], false);
+        assert_eq!(save(&with(vec![0.0, 1.0]), "Plays the cello")["ok"], true);
     }
 
     #[test]

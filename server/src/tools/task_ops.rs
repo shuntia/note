@@ -55,6 +55,8 @@ struct Node {
     goal_id: Option<Option<i64>>,
     url: Option<String>,
     new: bool,
+    /// Open tasks the model has seen and says this one is not.
+    distinct_from: Vec<i64>,
     /// Landed on an open task by its title rather than by an id.
     matched: bool,
     children: Vec<Value>,
@@ -81,6 +83,7 @@ pub(super) struct Saver<'a> {
     /// The goal `goal_save` hangs its roots from, and whether this call made it.
     goal: Option<i64>,
     fresh_goal: bool,
+    dup_pct: u32,
 }
 
 /// A node built for creation, with the refs of everything under it in the
@@ -107,6 +110,7 @@ impl<'a> Saver<'a> {
             held,
             goal: None,
             fresh_goal: false,
+            dup_pct: crate::tuning::of(ctx.config_dir, ctx.username).dup_title_pct(),
         })
     }
 
@@ -286,6 +290,13 @@ impl<'a> Saver<'a> {
         if let Some(v) = obj.take(&["new", "also"]) {
             node.new = loose::boolean(&v).unwrap_or(false);
         }
+        if let Some(v) = obj.take(&["distinct_from", "not_same_as"]) {
+            let given = loose::list(v);
+            node.distinct_from = given.iter().filter_map(loose::id).collect();
+            if node.distinct_from.len() < given.len() {
+                self.ignore(r, "distinct_from", "distinct_from lists task ids");
+            }
+        }
         if let Some(v) = obj.take(&["children", "steps", "subtasks", "items", "tasks", "parts"]) {
             node.children = loose::list(v);
         }
@@ -367,8 +378,21 @@ impl<'a> Saver<'a> {
     /// `under`, or roots of the same goal and category.
     fn same_title(&self, title: &str, under: Option<i64>, category: Option<&str>) -> Result<Vec<i64>, ToolError> {
         let want = loose::fold(title);
+        self.peers(under, category, |t| loose::fold(t) == want)
+    }
+
+    /// Open tasks in the same place as `same_title` looks, titled nearly but not
+    /// exactly like `title`; with `new`, titles alike to the eye count as exact.
+    fn near_title(&self, title: &str, under: Option<i64>, category: Option<&str>, new: bool) -> Result<Vec<i64>, ToolError> {
+        let (want, seen) = (loose::fold(title), crate::similar::folded(title));
+        self.peers(under, category, |t| {
+            loose::fold(t) != want && !(new && crate::similar::folded(t) == seen) && crate::similar::near(t, title, self.dup_pct)
+        })
+    }
+
+    fn peers(&self, under: Option<i64>, category: Option<&str>, titled: impl Fn(&str) -> bool) -> Result<Vec<i64>, ToolError> {
         if under.is_some() {
-            return Ok(self.open_under(under, false)?.into_iter().filter(|(_, t)| loose::fold(t) == want).map(|(id, _)| id).collect());
+            return Ok(self.open_under(under, false)?.into_iter().filter(|(_, t)| titled(t)).map(|(id, _)| id).collect());
         }
         if self.fresh_goal {
             return Ok(Vec::new());
@@ -388,7 +412,7 @@ impl<'a> Saver<'a> {
         Ok(roots
             .into_iter()
             .filter(|(_, t, goal, cat)| {
-                loose::fold(t) == want
+                titled(t)
                     && self.goal.is_none_or(|g| *goal == Some(g))
                     && (cat.is_empty() || category.as_ref().is_none_or(|c| loose::fold(cat) == *c))
             })
@@ -512,11 +536,40 @@ impl<'a> Saver<'a> {
                         self.env.refused(&r, "this session may only add parts to its own task");
                         continue;
                     }
+                    if self.repeats(&r, parent, &node, &creates)? {
+                        continue;
+                    }
                     creates.push((parent, node));
                 }
             }
         }
         self.create(creates)
+    }
+
+    /// Refuses a create titled nearly like an open task beside it that
+    /// `distinct_from` does not name, or, unless `new`, like another create of this call.
+    fn repeats(&mut self, r: &Ref, parent: Option<i64>, node: &Node, creates: &[(Option<i64>, Node)]) -> Result<bool, ToolError> {
+        let Some(title) = node.title.as_deref() else { return Ok(false) };
+        let earlier = creates.iter().filter(|_| !node.new).find(|(p, n)| {
+            *p == parent && n.category == node.category && n.title.as_deref().is_some_and(|t| crate::similar::near(t, title, self.dup_pct))
+        });
+        if let Some((_, twin)) = earlier {
+            let why = format!("{title:?} repeats {} {:?} of this call; send it once", twin.r.0, twin.title.as_deref().unwrap_or_default());
+            self.env.refused(r, why);
+            return Ok(true);
+        }
+        let unnamed: Vec<i64> = self
+            .near_title(title, parent, node.category.as_deref(), node.new)?
+            .into_iter()
+            .filter(|id| !node.distinct_from.contains(id))
+            .collect();
+        if unnamed.is_empty() {
+            return Ok(false);
+        }
+        let listed = self.labeled(&unnamed)?;
+        let ids = unnamed.iter().map(i64::to_string).collect::<Vec<_>>().join(", ");
+        self.env.refused(r, format!("{title:?} is close to open {listed}; change that one by id, or add distinct_from: [{ids}] if this is another task"));
+        Ok(true)
     }
 
     fn report(&mut self, adjusted: Vec<tasks::Adjusted>) {
@@ -1405,6 +1458,21 @@ mod tests {
         assert_eq!(out["refused"][1]["ref"], "1");
         assert_eq!(out["saved"][0]["ref"], "2", "the rest of the call lands");
         assert_eq!(task(&conn, a).state, "open");
+    }
+
+    #[test]
+    fn a_create_titled_nearly_like_an_open_task_waits_for_distinct_from_to_name_it() {
+        let (conn, tmp) = env("UTC");
+        let first = saved(&talk(&conn, &tmp, "task_save", json!({"tasks": [{"title": "Write the history essay"}]})), "0");
+        let out = talk(&conn, &tmp, "task_save", json!({"tasks": [{"title": "Write teh history essay"}]}));
+        assert_eq!(out["ok"], false, "{out}");
+        let why = out["refused"][0]["why"].as_str().unwrap();
+        assert!(why.contains(&format!("distinct_from: [{first}]")), "{why}");
+        let out = talk(&conn, &tmp, "task_save", json!({"tasks": [{"title": "Write teh history essay", "distinct_from": [first]}]}));
+        assert_eq!(out["saved"][0]["op"], "created", "{out}");
+        let out = talk(&conn, &tmp, "task_save", json!({"tasks": ["Read chapter 3", "Read chapter 4", "Pack the gym bag", "pack the gym-bag"]}));
+        let refused: Vec<&str> = out["refused"].as_array().unwrap().iter().map(|r| r["ref"].as_str().unwrap()).collect();
+        assert_eq!(refused, ["3"], "{out}");
     }
 
     #[test]

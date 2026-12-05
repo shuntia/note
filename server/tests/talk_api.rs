@@ -84,7 +84,7 @@ async fn empty_message_is_400_and_no_cookie_is_401() {
     assert_eq!(res.status(), StatusCode::BAD_REQUEST);
     let body = res.into_body().collect().await.unwrap().to_bytes();
     let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
-    assert!(v["error"].as_str().unwrap().contains("16384"));
+    assert!(v["error"].as_str().unwrap().contains("non-blank"));
 
     let res = app
         .oneshot(
@@ -251,23 +251,33 @@ async fn provider_failure_is_bad_gateway_and_logged() {
 }
 
 #[tokio::test]
-async fn oversized_message_is_bad_request_with_body() {
+async fn a_message_over_the_users_limit_is_too_large_and_the_limit_is_tunable() {
     let (app, cookie, _cfg) = common::app_with_logged_in_user().await;
+    let send = |message: String| {
+        Request::post("/api/talk")
+            .header(header::COOKIE, &cookie)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(serde_json::json!({ "message": message }).to_string()))
+            .unwrap()
+    };
     let big = "a".repeat(16 * 1024 + 1);
-    let res = app
-        .oneshot(
-            Request::post("/api/talk")
-                .header(header::COOKIE, &cookie)
-                .header(header::CONTENT_TYPE, "application/json")
-                .body(Body::from(serde_json::json!({ "message": big }).to_string()))
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+    let res = app.clone().oneshot(send(big.clone())).await.unwrap();
+    assert_eq!(res.status(), StatusCode::PAYLOAD_TOO_LARGE);
     let body = res.into_body().collect().await.unwrap().to_bytes();
     let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(v["max_bytes"], 16384);
     assert!(v["error"].as_str().unwrap().contains("16384"));
+
+    let tune = Request::put("/api/settings")
+        .header(header::COOKIE, &cookie)
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(r#"{"tuning":{"message_max_bytes":65535}}"#))
+        .unwrap();
+    assert_eq!(app.clone().oneshot(tune).await.unwrap().status(), StatusCode::OK);
+    let res = app.clone().oneshot(send(big)).await.unwrap();
+    assert_ne!(res.status(), StatusCode::PAYLOAD_TOO_LARGE);
+    let res = app.oneshot(send("a".repeat(65_536))).await.unwrap();
+    assert_eq!(res.status(), StatusCode::PAYLOAD_TOO_LARGE);
 }
 
 #[tokio::test]

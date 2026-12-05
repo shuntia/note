@@ -356,6 +356,9 @@ export type Tuning = {
   lookup_rounds: number
   completion_cap: number
   working_memory_cap: number
+  dup_title_pct: number
+  dup_memory_pct: number
+  message_max_bytes: number
   overrun_auto_end: boolean
   block_follows_pomodoro: boolean
   learning: boolean

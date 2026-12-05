@@ -122,6 +122,9 @@ tuning! {
         lookup_rounds: 4, 1..=10;
         completion_cap: 150_000, 20_000..=400_000;
         working_memory_cap: 40, 10..=200;
+        dup_title_pct: 80, 50..=100;
+        dup_memory_pct: 90, 50..=100;
+        message_max_bytes: 16_384, 1_024..=65_535;
     }
     flags {
         overrun_auto_end: true;

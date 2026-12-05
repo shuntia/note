@@ -1754,7 +1754,7 @@ mod tests {
         let (conn, tmp) = env();
         for name in ["task_save9", "task_save.", "task_save_", "task_save 2"] {
             let out = dispatch(&conn, &ctx(&tmp), SessionKind::Talk, name, &format!(r#"{{"tasks":[{{"title":"{name}","new":true}}]}}"#)).unwrap();
-            assert_eq!(out["ok"], true, "{name}");
+            assert_eq!(out["ok"], true, "{name}: {out}");
             assert!(out["warnings"][0].as_str().unwrap().contains("this ran task_save"), "{out}");
         }
         let e = dispatch(&conn, &ctx(&tmp), SessionKind::Talk, "task_update9", r#"{"task_id":1,"state":"done"}"#).unwrap_err();

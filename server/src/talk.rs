@@ -12,7 +12,6 @@ const MAX_TITLE_WORDS: usize = 8;
 /// How much of each opening turn the titler reads.
 const TITLE_EXCHANGE_CHARS: usize = 1500;
 const MAX_REASONING_BYTES: usize = 32 * 1024;
-pub const MAX_MESSAGE: usize = 16 * 1024;
 // History windows stay user-first/assistant-last: a turn writes its user row as it
 // starts and its assistant row as it ends, and a failed turn takes its rows back.
 /// A talk turn's window starts on a multiple of this, so it holds between the
@@ -838,6 +837,8 @@ pub struct Started {
 #[derive(Debug)]
 pub enum TurnError {
     Blank,
+    /// Longer than the user's `message_max_bytes`, which it carries.
+    TooLong(usize),
     NotFound,
     DailyCap,
     Busy(crate::TalkBusy),
@@ -894,8 +895,12 @@ async fn turn(
     opens_with: crate::models::Pick,
 ) -> Result<Turn, TurnError> {
     let message = message.trim().to_string();
-    if message.is_empty() || message.len() > MAX_MESSAGE {
+    if message.is_empty() {
         return Err(TurnError::Blank);
+    }
+    let max = crate::tuning::of(&state.config_dir, username).message_max_bytes() as usize;
+    if message.len() > max {
+        return Err(TurnError::TooLong(max));
     }
     {
         let conn = state.db();

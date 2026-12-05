@@ -43,6 +43,7 @@ pub mod runner;
 pub mod search;
 pub mod security;
 pub mod shares;
+pub mod similar;
 pub mod summaries;
 pub mod talk;
 pub mod tasks;

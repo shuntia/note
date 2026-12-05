@@ -37,6 +37,9 @@ const RANGE: Record<NumberKey, [number, number]> = {
   lookup_rounds: [1, 10],
   completion_cap: [20_000, 400_000],
   working_memory_cap: [10, 200],
+  dup_title_pct: [50, 100],
+  dup_memory_pct: [50, 100],
+  message_max_bytes: [1_024, 65_535],
 }
 
 const REVIEW_DAYS: ReviewDay[] = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun']
@@ -414,6 +417,9 @@ export function FineTuningRow({ open, onToggle }: Fold) {
             <NumberTune tuner={tuner} field="lookup_rounds" label="tuning.lookups" />
             <NumberTune tuner={tuner} field="working_memory_cap" label="tuning.workingMemory" />
             <NumberTune tuner={tuner} field="completion_cap" label="tuning.completionCap" />
+            <NumberTune tuner={tuner} field="dup_title_pct" label="tuning.dupTitle" />
+            <NumberTune tuner={tuner} field="dup_memory_pct" label="tuning.dupMemory" />
+            <NumberTune tuner={tuner} field="message_max_bytes" label="tuning.messageMax" />
           </div>
           <Status save={tuner.save} row="fine" />
         </div>

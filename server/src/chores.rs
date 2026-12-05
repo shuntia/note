@@ -15,9 +15,6 @@ pub const ORIGIN: &str = "chores";
 const MAX_CANDIDATES: usize = 25;
 pub const MEMORY_SLICE: usize = 30;
 const MAX_TITLE_CHARS: usize = 80;
-/// Titles at least this long may differ by `NEAR_EDITS` and still be one task.
-const NEAR_MIN_CHARS: usize = 8;
-const NEAR_EDITS: usize = 2;
 
 /// The user's tidy-up times that fall inside their day, sorted and distinct.
 pub fn times(cfg: &UserConfig) -> Vec<&str> {
@@ -161,38 +158,6 @@ fn live_tasks(conn: &Connection, user_id: i64) -> rusqlite::Result<Vec<Live>> {
     rows.collect()
 }
 
-/// Letters and digits only, lowercased, single-spaced.
-fn folded(title: &str) -> String {
-    title
-        .chars()
-        .map(|c| if c.is_alphanumeric() { c.to_lowercase().next().unwrap_or(c) } else { ' ' })
-        .collect::<String>()
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
-}
-
-fn edits(a: &[char], b: &[char]) -> usize {
-    let mut row: Vec<usize> = (0..=b.len()).collect();
-    for (i, ca) in a.iter().enumerate() {
-        let mut prev = row[0];
-        row[0] = i + 1;
-        for (j, cb) in b.iter().enumerate() {
-            let next = (prev + usize::from(ca != cb)).min(row[j] + 1).min(row[j + 1] + 1);
-            prev = row[j + 1];
-            row[j + 1] = next;
-        }
-    }
-    row[b.len()]
-}
-
-fn same_title(a: &[char], b: &[char]) -> bool {
-    if a == b {
-        return true;
-    }
-    a.len().min(b.len()) >= NEAR_MIN_CHARS && a.len().abs_diff(b.len()) <= NEAR_EDITS && edits(a, b) <= NEAR_EDITS
-}
-
 fn days(d: jiff::SignedDuration) -> i64 {
     d.as_secs() / 86_400
 }
@@ -202,7 +167,7 @@ fn days(d: jiff::SignedDuration) -> i64 {
 /// too vague to start, unless the user breaks work down themselves.
 fn candidates(live: &[Live], l: Lang, tuning: &crate::tuning::Tuning, now: jiff::Timestamp) -> Vec<String> {
     let (overdue_days, stale_days) = (i64::from(tuning.tidy_overdue_days()), i64::from(tuning.tidy_stale_days()));
-    let titles: Vec<Vec<char>> = live.iter().map(|t| folded(&t.title).chars().collect()).collect();
+    let titles: Vec<Vec<char>> = live.iter().map(|t| crate::similar::folded(&t.title).chars().collect()).collect();
     let mut flagged: Vec<(usize, i64, String, Vec<String>)> = Vec::new();
     for (i, t) in live.iter().enumerate() {
         let mut rank = usize::MAX;
@@ -211,7 +176,7 @@ fn candidates(live: &[Live], l: Lang, tuning: &crate::tuning::Tuning, now: jiff:
             .iter()
             .enumerate()
             .filter(|(j, o)| *j != i && o.parent_id == t.parent_id && !titles[i].is_empty())
-            .filter(|(j, _)| same_title(&titles[i], &titles[*j]))
+            .filter(|(j, _)| crate::similar::near_folded(&titles[i], &titles[*j], tuning.dup_title_pct()))
             .map(|(_, o)| o.id)
             .collect();
         let mut flag = |r: usize, text: String| {

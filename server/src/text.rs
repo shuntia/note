@@ -559,6 +559,13 @@ pub fn err_at_capacity(l: Lang) -> String {
     l.pick("the server is at capacity", "サーバーが混雑しています")
 }
 
+pub fn err_message_too_long(l: Lang, max: usize) -> String {
+    match l {
+        Lang::Ja => format!("メッセージは{max}バイト以内にしてください"),
+        Lang::En => format!("a message is at most {max} bytes"),
+    }
+}
+
 pub fn err_reply_in_progress(l: Lang) -> String {
     l.pick("a reply is already in progress", "返信を作成中です")
 }

@@ -1558,9 +1558,10 @@ async fn talk(
             }))
             .into_response()
         }
-        Err(E::Blank) => (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": "message must be non-blank and at most 16384 bytes" })),
+        Err(E::Blank) => (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "error": "message must be non-blank" }))).into_response(),
+        Err(E::TooLong(max)) => (
+            StatusCode::PAYLOAD_TOO_LARGE,
+            Json(serde_json::json!({ "error": text::err_message_too_long(lang, max), "max_bytes": max })),
         )
             .into_response(),
         Err(E::NotFound) => conversation_not_found(),
