@@ -907,13 +907,21 @@ impl<'a> Day<'a> {
         let task = o.take(&["task", "task_id"]);
         let cancel_event = o.take(&["event", "cancel_event"]);
         let cancel_on = o.take(&["cancel_on", "cancel_if", "until"]).and_then(|v| loose::text(&v));
+        let mut distinct = Vec::new();
+        if let Some(v) = o.take(&["distinct_from", "not_same_as"]) {
+            let given = loose::list(v);
+            distinct = given.iter().filter_map(loose::id).collect();
+            if distinct.len() < given.len() {
+                self.ignore(r, "distinct_from", "distinct_from lists wake-up ids");
+            }
+        }
         o.take(&["also", "kind"]);
         for field in o.rest() {
             let why = loose::unknown(&field, ELSEWHERE);
             self.ignore(r, &field, why);
         }
         if let Some(e) = existing {
-            return self.rework_wake(r, e, prompt, at, ring);
+            return self.rework_wake(r, e, prompt, at, ring, &distinct);
         }
         let Some(prompt) = prompt.filter(|p| !p.trim().is_empty()) else {
             self.env.refused(r, "a wake-up says in wake what it follows up");
@@ -974,11 +982,11 @@ impl<'a> Day<'a> {
             now: self.now,
         };
         let near = match triggers::aimed_at(&lay) {
-            Ok(target) => triggers::near(self.conn, self.ctx.user_id, &self.tz, near_min(self.ctx), target, thread, None).map_err(internal)?,
+            Ok(target) => triggers::near(self.conn, self.ctx.user_id, &self.tz, near_min(self.ctx), target, thread, &distinct).map_err(internal)?,
             Err(_) => None,
         };
-        if let Some(twin) = near.as_ref().filter(|n| n.apart == 0 && n.conversation_id == thread) {
-            self.env.refused(r, twin_refusal(twin));
+        if let Some(n) = near.as_ref().filter(|n| n.conversation_id == thread) {
+            self.env.refused(r, near_refusal(n));
             return Ok(());
         }
         let laid = match triggers::lay(self.conn, &lay) {
@@ -997,12 +1005,6 @@ impl<'a> Day<'a> {
                 .execute("INSERT OR IGNORE INTO event_tasks (event_id, task_id) VALUES (?1, ?2)", (laid.event_id, t))
                 .map_err(internal)?;
         }
-        if let Some(n) = near {
-            self.env.warn(format!(
-                "e{} is already at {} {}: {:?}, {} minutes from the new e{} at {}; keep both only if they check different things, else change one by id or take one off with wake_remove",
-                n.event_id, n.date, n.at, excerpt(&n.prompt), n.apart, laid.event_id, laid.at
-            ));
-        }
         let landed: String = self
             .conn
             .query_row("SELECT p.date FROM events e JOIN plans p ON p.id = e.plan_id WHERE e.id = ?1", [laid.event_id], |x| x.get(0))
@@ -1016,6 +1018,12 @@ impl<'a> Day<'a> {
         }
         if ring == Some(true) {
             saved["ring"] = true.into();
+        }
+        if let Some(n) = near {
+            self.env.warn(format!(
+                "e{} of another thread is already at {} {}: {:?}, {} minutes from the new e{}; keep both only if they check different things",
+                n.event_id, n.date, n.at, excerpt(&n.prompt), n.apart, laid.event_id
+            ));
         }
         self.env.saved.push(saved);
         Ok(())
@@ -1035,7 +1043,7 @@ impl<'a> Day<'a> {
         }
     }
 
-    fn rework_wake(&mut self, r: &Ref, e: &EventRow, prompt: Option<String>, at: Option<At>, ring: Option<bool>) -> Result<(), ToolError> {
+    fn rework_wake(&mut self, r: &Ref, e: &EventRow, prompt: Option<String>, at: Option<At>, ring: Option<bool>, distinct: &[i64]) -> Result<(), ToolError> {
         if !matches!(e.status.as_str(), "pending" | "snoozed") {
             self.env.refused(r, format!("wake-up e{} has already {}", e.id, if e.status == "fired" { "fired" } else { "been settled" }));
             return Ok(());
@@ -1059,20 +1067,20 @@ impl<'a> Day<'a> {
                 }
                 At::Untimed => (e.date, e.wall.clone()),
             };
-            let twin = match crate::zone::instant(&self.tz, date, &w) {
+            let near = match crate::zone::instant(&self.tz, date, &w) {
                 Some(target) if (date, w.as_str()) != (e.date, e.wall.as_str()) => {
                     let thread: Option<i64> = self
                         .conn
                         .query_row("SELECT conversation_id FROM events WHERE id = ?1", [e.id], |x| x.get(0))
                         .map_err(internal)?;
-                    triggers::near(self.conn, self.ctx.user_id, &self.tz, near_min(self.ctx), target, thread, Some(e.id))
-                        .map_err(internal)?
-                        .filter(|n| n.apart == 0 && n.conversation_id == thread)
+                    let except: Vec<i64> = distinct.iter().copied().chain([e.id]).collect();
+                    triggers::near(self.conn, self.ctx.user_id, &self.tz, near_min(self.ctx), target, thread, &except).map_err(internal)?
+                        .filter(|n| n.conversation_id == thread)
                 }
                 _ => None,
             };
-            if let Some(twin) = twin {
-                self.env.refused(r, twin_refusal(&twin));
+            if let Some(n) = near {
+                self.env.refused(r, near_refusal(&n));
                 return Ok(());
             }
             if self.gone_by(date, &w) {
@@ -1478,14 +1486,15 @@ fn is_end(s: &str) -> bool {
     matches!(s.trim().to_lowercase().as_str(), "end" | "last" | "bottom")
 }
 
-fn twin_refusal(twin: &triggers::Near) -> String {
-    format!(
-        "e{} is already at {} {}: {:?}; change it by id instead of laying another",
-        twin.event_id,
-        twin.date,
-        twin.at,
-        excerpt(&twin.prompt)
-    )
+/// A wake-up of the same thread at the same minute is the same one; one
+/// merely close may stand beside it once `distinct_from` names it.
+fn near_refusal(n: &triggers::Near) -> String {
+    let head = format!("e{} is already at {} {}: {:?}", n.event_id, n.date, n.at, excerpt(&n.prompt));
+    if n.apart == 0 {
+        format!("{head}; change it by id instead of laying another")
+    } else {
+        format!("{head}, {} minutes away; change it by id, or add distinct_from: [\"e{}\"] if this checks something else", n.apart, n.event_id)
+    }
 }
 
 fn excerpt(s: &str) -> String {
@@ -1572,7 +1581,7 @@ pub fn save(conn: &Connection, ctx: &ToolCtx, kind: SessionKind, raw: &str) -> R
 
 const EXTRA_SHAPE: &str = r#"{"extra_wakes":{"n":2,"reason":"they asked for more check-ins today"}}"#;
 const WAKE_SHAPE: &str = r#"{"at":"18:30","note":"check the essay is sent","cancel_on":"reply"}"#;
-const WAKE_FIELDS: &[&str] = &["at", "note", "id", "date", "ring", "cancel_on", "task", "event", "session_check", "thread", "tz"];
+const WAKE_FIELDS: &[&str] = &["at", "note", "id", "date", "ring", "cancel_on", "task", "event", "session_check", "thread", "tz", "distinct_from"];
 
 // --- wake_save ---
 
@@ -2109,14 +2118,18 @@ mod tests {
     }
 
     #[test]
-    fn a_wake_up_beside_another_is_laid_with_a_warning_and_reworded_by_its_id() {
+    fn a_wake_up_beside_another_waits_for_distinct_from_and_is_reworded_by_its_id() {
         let (conn, tmp) = env();
         let first = talk(&conn, &tmp, "wake_save", json!({ "note": "ask about the essay", "at": "+90min" }));
         let id = first["saved"][0]["id"].as_str().unwrap().to_string();
         let near = talk(&conn, &tmp, "wake_save", json!({ "note": "essay?", "at": "+100min" }));
-        assert_eq!(near["ok"], true);
-        let warning = near["warnings"][0].as_str().unwrap();
-        assert!(warning.contains(&format!("{id} is already at")) && warning.contains("ask about the essay"), "{near}");
+        assert!(near["saved"].as_array().is_none_or(Vec::is_empty), "{near}");
+        let why = near.to_string();
+        assert!(why.contains(&format!("{id} is already at")) && why.contains("ask about the essay") && why.contains("distinct_from"), "{near}");
+        let near = talk(&conn, &tmp, "wake_save", json!({ "note": "essay?", "at": "+100min", "distinct_from": [id] }));
+        assert_eq!(near["saved"][0]["op"], "created", "{near}");
+        let moved = talk(&conn, &tmp, "wake_save", json!({ "id": near["saved"][0]["id"], "at": "+95min" }));
+        assert!(moved.to_string().contains("distinct_from"), "{moved}");
         let out = talk(&conn, &tmp, "wake_save", json!({ "id": id, "note": "ask about the essay, sharper", "ring": true }));
         assert_eq!(out["saved"][0]["op"], "updated", "{out}");
         let (prompt, channel): (String, String) = conn

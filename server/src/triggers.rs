@@ -342,9 +342,9 @@ pub struct Near {
     pub apart: i64,
 }
 
-/// The pending trigger of this user nearest `target`, other than `except`,
+/// The pending trigger of this user nearest `target`, outside `except`,
 /// when one sits within `near_min` minutes of it (two that close are one
-/// follow-up laid twice); of two as near, the one in `thread`.
+/// follow-up laid twice); one in `thread` before any nearer one elsewhere.
 pub fn near(
     conn: &Connection,
     user_id: i64,
@@ -352,26 +352,29 @@ pub fn near(
     near_min: i64,
     target: jiff::Timestamp,
     thread: Option<i64>,
-    except: Option<i64>,
+    except: &[i64],
 ) -> rusqlite::Result<Option<Near>> {
     let day = target.to_zoned(tz.clone()).date();
     let around = |d: i64| day.checked_add(jiff::Span::new().days(d)).unwrap_or(day).to_string();
     let mut stmt = conn.prepare(
         "SELECT e.id, p.date, e.wall_time, e.prompt, e.conversation_id FROM events e JOIN plans p ON p.id = e.plan_id
          WHERE p.user_id = ?1 AND e.kind = ?2 AND e.status IN ('pending', 'snoozed')
-           AND p.date BETWEEN ?3 AND ?4 AND e.id != ?5",
+           AND p.date BETWEEN ?3 AND ?4",
     )?;
-    let rows = stmt.query_map((user_id, KIND, around(-1), around(1), except.unwrap_or(0)), |r| {
+    let rows = stmt.query_map((user_id, KIND, around(-1), around(1)), |r| {
         Ok(Near { event_id: r.get(0)?, date: r.get(1)?, at: r.get(2)?, prompt: r.get(3)?, conversation_id: r.get(4)?, apart: 0 })
     })?;
     let mut best: Option<Near> = None;
     for row in rows {
         let mut row = row?;
+        if except.contains(&row.event_id) {
+            continue;
+        }
         let Some(at) = row.date.parse().ok().and_then(|d| crate::zone::instant(tz, d, &row.at)) else {
             continue;
         };
         row.apart = (at - target).get_seconds().abs() / 60;
-        let rank = |n: &Near| (n.apart, n.conversation_id != thread);
+        let rank = |n: &Near| (n.conversation_id != thread, n.apart);
         if row.apart <= near_min && best.as_ref().is_none_or(|b| rank(&row) < rank(b)) {
             best = Some(row);
         }
@@ -1953,7 +1956,7 @@ mod tests {
         let eleven = lay(&conn, &lay_at(&tmp, uid, "11:00")).unwrap().event_id;
         let noon = lay(&conn, &lay_at(&tmp, uid, "11:40")).unwrap().event_id;
         let utc = jiff::tz::TimeZone::UTC;
-        let found = |ts: &str| near(&conn, uid, &utc, 20, at(ts), None, None).unwrap().map(|n| n.event_id);
+        let found = |ts: &str| near(&conn, uid, &utc, 20, at(ts), None, &[]).unwrap().map(|n| n.event_id);
         assert_eq!(found("2026-09-17T11:15:00Z"), Some(eleven));
         assert_eq!(found("2026-09-17T11:25:00Z"), Some(noon));
         assert_eq!(found("2026-09-17T12:01:00Z"), None);
