@@ -61,40 +61,22 @@ function squirrelEvent(argv) {
   return null
 }
 
-const psQuote = (s) => `'${String(s).replace(/'/g, "''")}'`
-
-/**
- * The PowerShell that moves an NSIS install to Squirrel once this process has exited: the NSIS
- * copy is uninstalled first (its uninstaller removes shortcuts named like Squirrel's), then the
- * Squirrel installer runs silently and the app is started from its new home.
- */
-function moveScript({ pid, uninstaller, installDir, setup, squirrelName, exeName, hidden, log }) {
-  const start = ['--processStart', exeName, ...(hidden ? ['--process-start-args', '--hidden'] : [])]
-  return [
-    `Start-Transcript -LiteralPath ${psQuote(log)} -Append | Out-Null`,
-    `Wait-Process -Id ${Number(pid)} -Timeout 60`,
-    `if (Test-Path -LiteralPath ${psQuote(uninstaller)}) {`,
-    `  $p = Start-Process -Wait -PassThru -FilePath ${psQuote(uninstaller)} -ArgumentList '/S', ${psQuote(`_?=${installDir}`)}`,
-    '  "uninstaller exited $($p.ExitCode)"',
-    `  Remove-Item -Recurse -Force -LiteralPath ${psQuote(installDir)}`,
-    '}',
-    `$p = Start-Process -Wait -PassThru -FilePath ${psQuote(setup)} -ArgumentList '--silent'`,
-    '"setup exited $($p.ExitCode)"',
-    `$update = Join-Path $env:LOCALAPPDATA ${psQuote(`${squirrelName}\\Update.exe`)}`,
-    'for ($i = 0; $i -lt 120 -and -not (Test-Path -LiteralPath $update); $i++) { Start-Sleep -Milliseconds 500 }',
-    '"starting $update"',
-    `Start-Process -FilePath $update -ArgumentList ${start.map(psQuote).join(', ')}`,
-    'Stop-Transcript | Out-Null',
-  ].join('\n')
+/** The NSIS process a Squirrel copy started by the move waits out, from `--after-pid=N`. */
+function afterPid(argv) {
+  for (const arg of argv) {
+    const m = /^--after-pid=(\d+)$/.exec(arg)
+    if (m) return Number(m[1])
+  }
+  return null
 }
 
 module.exports = {
+  afterPid,
   CHECK_EVERY_MS,
   QUIET_RELAUNCH_MS,
   RELEASES_URL,
   followsNightly,
   installsQuietly,
-  moveScript,
   pickRelease,
   squirrelEvent,
   updateMode,

@@ -42,8 +42,8 @@ const {
   QUIET_RELAUNCH_MS,
   RELEASES_URL,
   followsNightly,
+  afterPid,
   installsQuietly,
-  moveScript,
   pickRelease,
   squirrelEvent,
   updateMode,
@@ -268,6 +268,8 @@ const APP_ID = 'net.shuntia.note'
 const squirrelUpdateExe = process.platform === 'win32' ? path.resolve(path.dirname(process.execPath), '..', 'Update.exe') : null
 const squirrel = app.isPackaged && Boolean(squirrelUpdateExe) && fs.existsSync(squirrelUpdateExe)
 const SQUIRREL_NAME = 'note'
+const squirrelHome = process.platform === 'win32' ? path.join(process.env.LOCALAPPDATA ?? '', SQUIRREL_NAME, 'Update.exe') : null
+const NSIS_DIR = process.platform === 'win32' ? path.join(process.env.LOCALAPPDATA ?? '', 'Programs', 'note-desktop') : null
 
 // Windows matches the entry by its arguments, so they are passed when reading too; the
 // Windows-only answer also counts an entry switched off in Task Manager as off. Under Squirrel
@@ -304,12 +306,7 @@ const shortcutPaths = () => ({
   desktop: path.join(app.getPath('desktop'), 'Note.lnk'),
 })
 
-// Squirrel runs the new version with one of these flags and waits for it to exit. The shortcuts are
-// written here rather than by Update.exe so they carry the id Windows shows notifications under.
-function handleSquirrelEvent() {
-  const event = squirrel ? squirrelEvent(process.argv) : null
-  if (!event || event === 'firstrun') return false
-  logUpdate(`squirrel hook ${event}`)
+function writeShortcuts(withDesktop) {
   const { menu, desktop } = shortcutPaths()
   const link = {
     target: squirrelUpdateExe,
@@ -319,10 +316,20 @@ function handleSquirrelEvent() {
     appUserModelId: APP_ID,
     description: 'Note',
   }
+  shell.writeShortcutLink(menu, 'replace', link)
+  if (withDesktop) shell.writeShortcutLink(desktop, 'replace', link)
+}
+
+// Squirrel runs the new version with one of these flags and waits for it to exit. The shortcuts are
+// written here rather than by Update.exe so they carry the id Windows shows notifications under.
+function handleSquirrelEvent() {
+  const event = squirrel ? squirrelEvent(process.argv) : null
+  if (!event || event === 'firstrun') return false
+  logUpdate(`squirrel hook ${event}`)
+  const { menu, desktop } = shortcutPaths()
   try {
     if (event === 'install' || event === 'updated') {
-      shell.writeShortcutLink(menu, 'replace', link)
-      if (event === 'install' || fs.existsSync(desktop)) shell.writeShortcutLink(desktop, 'replace', link)
+      writeShortcuts(event === 'install' || fs.existsSync(desktop))
     } else if (event === 'uninstall') {
       for (const file of [menu, desktop]) fs.rmSync(file, { force: true })
       app.setLoginItemSettings({ openAtLogin: false, ...LOGIN_ITEM })
@@ -335,11 +342,6 @@ function handleSquirrelEvent() {
 // Enabled on first run; afterwards an existing Linux entry is rewritten so it
 // follows the current build path (Nix store paths change on every update).
 function initAutostart() {
-  const { autostartAfterMove } = readState()
-  if (typeof autostartAfterMove === 'boolean') {
-    setAutostart(autostartAfterMove)
-    writeState({ autostartAfterMove: null })
-  }
   if (!readState().autostartInitialized) {
     setAutostart(true)
     writeState({ autostartInitialized: true })
@@ -1236,6 +1238,10 @@ const nsisUninstaller = () => {
 
 async function prepareMove() {
   if (moveSetup) return
+  if (fs.existsSync(squirrelHome)) {
+    moveSetup = squirrelHome
+    return readyToInstall()
+  }
   const release = await latestRelease()
   if (!release?.setup.url) return
   const file = path.join(app.getPath('temp'), path.basename(release.setup.name))
@@ -1252,33 +1258,67 @@ async function prepareMove() {
   readyToInstall()
 }
 
+// The NSIS copy installs Squirrel if needed and starts it, which uninstalls this copy once it
+// has exited (retireNsis). No script runs the move: a detached powershell.exe started from
+// Electron exits 0 without running its command.
 function moveToSquirrel(hidden) {
-  const uninstaller = nsisUninstaller()
-  if (!uninstaller || !moveSetup) return false
-  const script = moveScript({
-    pid: process.pid,
-    uninstaller,
-    installDir: path.dirname(uninstaller),
-    setup: moveSetup,
-    squirrelName: SQUIRREL_NAME,
-    exeName: path.basename(process.execPath),
-    hidden,
-    log: updateLogPath(),
-  })
+  if (!nsisUninstaller() || !moveSetup) return false
   logUpdate(`moving to Squirrel${hidden ? ' quietly' : ''}`)
-  writeState({ autostartAfterMove: autostartEnabled() })
+  quitting = true
   if (updater) updater.autoInstallOnAppQuit = false
-  const encoded = Buffer.from(script, 'utf16le').toString('base64')
-  spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-EncodedCommand', encoded], {
-    // Outside the install folder, which the script deletes.
-    cwd: app.getPath('temp'),
+  handOver(hidden).catch((err) => {
+    logUpdate(`move failed: ${err?.message ?? err}`)
+    quitting = false
+  })
+  return true
+}
+
+async function handOver(hidden) {
+  if (!fs.existsSync(squirrelHome)) {
+    const code = await new Promise((resolve, reject) => {
+      const setup = spawn(moveSetup, ['--silent'], { stdio: 'ignore', windowsHide: true })
+      setup.on('error', reject)
+      setup.on('exit', resolve)
+    })
+    logUpdate(`squirrel setup exited ${code}`)
+    if (!fs.existsSync(squirrelHome)) throw new Error(`no ${squirrelHome} after setup`)
+  }
+  const args = [`--after-pid=${process.pid}`, ...(hidden ? ['--hidden'] : [])].join(' ')
+  const child = spawn(squirrelHome, ['--processStart', path.basename(process.execPath), '--process-start-args', args], {
     detached: true,
     stdio: 'ignore',
-    windowsHide: true,
-  }).unref()
-  quitting = true
+  })
+  await new Promise((resolve, reject) => {
+    child.on('error', reject)
+    child.on('spawn', resolve)
+  })
+  child.unref()
+  logUpdate(`started ${squirrelHome}`)
   app.quit()
-  return true
+}
+
+// Its uninstaller removes shortcuts named like Squirrel's and leaves the login entry, which both
+// copies keep under one name, pointing at the deleted exe; both are written again for this copy.
+async function retireNsis() {
+  const uninstaller = path.join(NSIS_DIR, 'Uninstall Note.exe')
+  if (!fs.existsSync(uninstaller)) return
+  const autostart = app.getLoginItemSettings({ path: path.join(NSIS_DIR, 'Note.exe'), args: ['--hidden'], name: APP_ID })
+    .executableWillLaunchAtLogin
+  const withDesktop = fs.existsSync(shortcutPaths().desktop)
+  logUpdate(`retiring NSIS install at ${NSIS_DIR}`)
+  const code = await new Promise((resolve, reject) => {
+    const un = spawn(uninstaller, ['/S', `_?=${NSIS_DIR}`], { stdio: 'ignore', windowsHide: true })
+    un.on('error', reject)
+    un.on('exit', resolve)
+  })
+  logUpdate(`NSIS uninstaller exited ${code}`)
+  fs.rmSync(NSIS_DIR, { recursive: true, force: true })
+  writeShortcuts(withDesktop)
+  if (autostart || autostartEnabled()) setAutostart(true)
+  app.setLoginItemSettings({ openAtLogin: false, path: path.join(NSIS_DIR, 'Note.exe'), args: ['--hidden'], name: 'electron.app.Note' })
+  for (const name of fs.readdirSync(app.getPath('temp'))) {
+    if (/^Note-Squirrel-Setup-.+\.exe$/.test(name)) fs.rmSync(path.join(app.getPath('temp'), name), { force: true })
+  }
 }
 
 function setNightly(on) {
@@ -1452,11 +1492,29 @@ function rebind(action, accel) {
 // Windows shows an app's notifications only under the id its installer gave the shortcut.
 if (process.platform === 'win32') app.setAppUserModelId(APP_ID)
 
-if (handleSquirrelEvent() || !app.requestSingleInstanceLock()) {
+// The NSIS copy that started this one holds the single-instance lock until it exits.
+function waitOutHandover() {
+  const pid = squirrel ? afterPid(process.argv) : null
+  if (!pid) return
+  const pause = new Int32Array(new SharedArrayBuffer(4))
+  for (let i = 0; i < 300; i++) {
+    try {
+      process.kill(pid, 0)
+    } catch {
+      return
+    }
+    Atomics.wait(pause, 0, 0, 100)
+  }
+}
+
+const squirrelHook = handleSquirrelEvent()
+if (!squirrelHook) waitOutHandover()
+if (squirrelHook || !app.requestSingleInstanceLock()) {
   app.quit()
 } else {
   // `--launcher` is the way in where the shortcut cannot be global: a compositor binding runs it.
   app.on('second-instance', (_e, argv) => {
+    if (argv.includes('--squirrel-firstrun')) return
     if (argv.includes('--launcher')) toggleLauncher()
     else if (!argv.includes('--hidden')) showWindow()
   })
@@ -1495,6 +1553,7 @@ if (handleSquirrelEvent() || !app.requestSingleInstanceLock()) {
     createTray()
     startUpdates()
     if (selfUpdating) logUpdate(`started from ${process.execPath} (${updates}${startHidden ? ', hidden' : ''})`)
+    if (squirrel) retireNsis().catch((err) => logUpdate(`retiring NSIS failed: ${err?.message ?? err}`))
     if (appUrl) {
       createWindow(startHidden)
       if (launcher) toggleLauncher()

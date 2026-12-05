@@ -2,7 +2,7 @@
 
 const test = require('node:test')
 const assert = require('node:assert/strict')
-const { followsNightly, installsQuietly, moveScript, pickRelease, squirrelEvent, updateMode } = require('./updates')
+const { afterPid, followsNightly, installsQuietly, pickRelease, squirrelEvent, updateMode } = require('./updates')
 
 const packaged = { packaged: true, dev: false }
 
@@ -78,22 +78,8 @@ test('Squirrel hooks are read from the arguments', () => {
   assert.equal(squirrelEvent(['Note.exe', '--squirrel-bogus']), null)
 })
 
-test('the move script quotes every path and waits for this process first', () => {
-  const script = moveScript({
-    pid: 42,
-    uninstaller: "C:\\Users\\O'Neil\\Programs\\note\\Uninstall Note.exe",
-    installDir: "C:\\Users\\O'Neil\\Programs\\note",
-    setup: 'C:\\Temp\\Note-Squirrel-Setup-0.1.0.exe',
-    squirrelName: 'note',
-    exeName: 'Note.exe',
-    hidden: true,
-    log: 'C:\\Users\\x\\Note\\update.log',
-  })
-  const lines = script.split('\n')
-  assert.equal(lines[1], 'Wait-Process -Id 42 -Timeout 60')
-  assert.match(script, /'_\?=C:\\Users\\O''Neil\\Programs\\note'/)
-  assert.match(script, /'note\\Update\.exe'/)
-  assert.match(lines[0], /^Start-Transcript -LiteralPath 'C:\\Users\\x\\Note\\update\.log' -Append/)
-  assert.match(lines.at(-2), /'--processStart', 'Note\.exe', '--process-start-args', '--hidden'$/)
-  assert.ok(lines.findIndex((l) => l.includes('Uninstall')) < lines.findIndex((l) => l.includes('--silent')))
+test('the move hands over the NSIS pid to wait out', () => {
+  assert.equal(afterPid(['Note.exe', '--hidden', '--after-pid=4242']), 4242)
+  assert.equal(afterPid(['Note.exe', '--after-pid=']), null)
+  assert.equal(afterPid(['Note.exe']), null)
 })
