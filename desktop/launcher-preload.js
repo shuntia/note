@@ -11,4 +11,9 @@ contextBridge.exposeInMainWorld('noteLauncher', {
     ipcRenderer.on('launcher:shown', listener)
     return () => ipcRenderer.removeListener('launcher:shown', listener)
   },
+  onHidden: (fn) => {
+    const listener = () => fn()
+    ipcRenderer.on('launcher:hidden', listener)
+    return () => ipcRenderer.removeListener('launcher:hidden', listener)
+  },
 })

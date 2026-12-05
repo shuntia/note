@@ -55,6 +55,8 @@ export type NoteLauncher = {
   resize(height: number): void
   open(conversationId: number | null): void
   onShown(fn: () => void): () => void
+  // Absent in shells older than the reset-on-hide launcher.
+  onHidden?(fn: () => void): () => void
 }
 
 export const launcherShell = (): NoteLauncher | undefined =>

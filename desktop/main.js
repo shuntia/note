@@ -28,7 +28,7 @@ const {
   LAUNCHER_HEIGHT,
   accelerator,
   acceleratorLabel,
-  centerTop,
+  centered,
   clampZoom,
   cornerBounds,
   launcherHeight,
@@ -665,9 +665,10 @@ function launcherGlass() {
   return { transparent: true, hasShadow: false }
 }
 
+// Centred on the box alone, which is all a fresh launcher shows; a reply then grows below it.
 function placeLauncher() {
-  const { x, y } = centerTop(activeArea(), { width: LAUNCHER_WIDTH, height: LAUNCHER_HEIGHT.min })
-  launcherWin.setBounds({ x, y, width: LAUNCHER_WIDTH, height: launcherWin.getBounds().height })
+  const { height } = launcherWin.getBounds()
+  launcherWin.setBounds(centered(activeArea(), { width: LAUNCHER_WIDTH, height }))
 }
 
 function showLauncher() {
@@ -680,6 +681,7 @@ function showLauncher() {
 function hideLauncher() {
   if (!launcherWin?.isVisible()) return
   launcherWin.hide()
+  launcherWin.webContents.send('launcher:hidden')
   if (process.platform === 'darwin' && !BrowserWindow.getAllWindows().some((w) => w.isVisible())) app.hide()
 }
 
@@ -690,7 +692,7 @@ function toggleLauncher() {
   if (launcherWin) return showLauncher()
   const glass = launcherGlass()
   launcherWin = new BrowserWindow({
-    ...centerTop(activeArea(), { width: LAUNCHER_WIDTH, height: LAUNCHER_HEIGHT.min }),
+    ...centered(activeArea(), { width: LAUNCHER_WIDTH, height: LAUNCHER_HEIGHT.min }),
     show: false,
     frame: false,
     resizable: false,

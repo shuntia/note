@@ -2,7 +2,7 @@
 
 const test = require('node:test')
 const assert = require('node:assert/strict')
-const { LAUNCHER_HEIGHT, centerTop, clampZoom, cornerBounds, launcherHeight, micSettingsUrl, ringInfo, spellLanguages } = require('./shell')
+const { LAUNCHER_HEIGHT, centered, clampZoom, cornerBounds, launcherHeight, micSettingsUrl, ringInfo, spellLanguages } = require('./shell')
 
 test('a ring without details is an old page that wants the window', () => {
   assert.equal(ringInfo(undefined), null)
@@ -24,9 +24,9 @@ test('mic privacy settings exist on macOS and Windows only', () => {
   assert.equal(micSettingsUrl('linux'), null)
 })
 
-test('the launcher sits centred in the upper third', () => {
+test('the launcher sits centred on the screen', () => {
   const area = { x: 0, y: 24, width: 1920, height: 1056 }
-  assert.deepEqual(centerTop(area, { width: 640, height: 72 }), { x: 640, y: 200, width: 640, height: 72 })
+  assert.deepEqual(centered(area, { width: 640, height: 60 }), { x: 640, y: 522, width: 640, height: 60 })
 })
 
 test('the launcher grows with its reply up to a cap', () => {

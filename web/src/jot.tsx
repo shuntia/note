@@ -7,6 +7,7 @@ import {
   type FormEvent,
   type MouseEvent,
 } from 'react'
+import { ApiError } from './api'
 import { chorded, comboOf, typing, useWebBind } from './keys'
 import { Markdown } from './markdown'
 import { fold, settle, unfold } from './motion-gsap'
@@ -59,7 +60,7 @@ function writeDraft(text: string) {
 // Note's answer unfolds under the box until something sends the panel away.
 // `flow` puts the panel in the page rather than hanging it under the box; `tab` is the
 // view around it, so a change of view closes the panel with it. A box bound to a
-// `conversationId` writes into that thread and keeps its text to itself.
+// `conversationId` writes into that thread and keeps its text to itself, as does one with `keepDraft` off.
 export function Jot({
   openTalk,
   openConversation,
@@ -67,6 +68,7 @@ export function Jot({
   tab,
   conversationId = null,
   placeholder = t('jot.placeholder'),
+  keepDraft = true,
 }: {
   openTalk: (draft: string) => void
   openConversation: (id: number) => void
@@ -74,9 +76,10 @@ export function Jot({
   tab?: string
   conversationId?: number | null
   placeholder?: string
+  keepDraft?: boolean
 }) {
-  const bound = conversationId !== null
-  const [text, setText] = useState(bound ? '' : readDraft)
+  const drafts = keepDraft && conversationId === null
+  const [text, setText] = useState(drafts ? readDraft : '')
   const [lines, setLines] = useState<Line[]>([])
   const [conversation, setConversation] = useState<number | null>(null)
   const [busy, setBusy] = useState(false)
@@ -170,7 +173,7 @@ export function Jot({
 
   const change = (value: string) => {
     setText(value)
-    if (!bound) writeDraft(value)
+    if (drafts) writeDraft(value)
   }
 
   const submit = async (e: FormEvent) => {
@@ -189,9 +192,10 @@ export function Jot({
       if (era.current !== sentIn) return
       setConversation(answer.conversation_id)
       setLines((prev) => [...prev, { kind: 'reply', key: nextKey(), text: answer.reply }])
-    } catch {
+    } catch (e) {
       if (era.current !== sentIn) return
-      setLines((prev) => [...prev, { kind: 'oops', key: nextKey(), text: t('common.unreachable') }])
+      const why = e instanceof ApiError && e.status === 413 ? e.message : t('common.unreachable')
+      setLines((prev) => [...prev, { kind: 'oops', key: nextKey(), text: why }])
       change(message)
     } finally {
       if (era.current === sentIn) {

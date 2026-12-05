@@ -24,16 +24,15 @@ const MIC_SETTINGS = {
 
 const micSettingsUrl = (platform) => MIC_SETTINGS[platform] ?? null
 
-// Centred across, with its top a sixth of the way down: the input sits in the upper third and replies grow below it.
-function centerTop(area, size) {
+function centered(area, size) {
   return {
     x: Math.round(area.x + (area.width - size.width) / 2),
-    y: Math.round(area.y + area.height / 6),
+    y: Math.round(area.y + (area.height - size.height) / 2),
     ...size,
   }
 }
 
-const LAUNCHER_HEIGHT = { min: 72, max: 560 }
+const LAUNCHER_HEIGHT = { min: 40, max: 560 }
 
 const launcherHeight = (asked) =>
   Number.isFinite(asked) ? Math.min(LAUNCHER_HEIGHT.max, Math.max(LAUNCHER_HEIGHT.min, Math.ceil(asked))) : LAUNCHER_HEIGHT.min
@@ -108,7 +107,7 @@ module.exports = {
   accelerator,
   acceleratorLabel,
   shellBinds,
-  centerTop,
+  centered,
   clampZoom,
   cornerBounds,
   launcherHeight,
