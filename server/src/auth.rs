@@ -408,12 +408,28 @@ impl Credential {
     }
 }
 
+/// Set on a non-safe request before it is handled; `AgentPrincipal` fills it
+/// with `(user_id, token_id)` when a write token let the request in, so the
+/// write can be recorded once it has succeeded.
+#[derive(Clone, Default)]
+pub struct TokenWrite(std::sync::Arc<Mutex<Option<(i64, i64)>>>);
+
+impl TokenWrite {
+    fn fill(&self, user_id: i64, token_id: i64) {
+        *self.0.lock().unwrap() = Some((user_id, token_id));
+    }
+
+    pub fn taken(&self) -> Option<(i64, i64)> {
+        self.0.lock().unwrap().take()
+    }
+}
+
 /// The caller on a task route or at `/mcp`: a session cookie or a per-user API
 /// token. This is the only extractor that reads `Authorization`, so a token
 /// cannot reach a route that still takes `CurrentUser`. A bearer header that
 /// does not resolve is a 401 even when a valid cookie rides along. A `read`
-/// token is refused on a non-safe method; a write through any token counts as
-/// the user being around and is logged under `api` with the token's id.
+/// token is refused on a non-safe method, and a write token's writes share the
+/// `/mcp` limiter with its tool calls.
 #[derive(Debug, Clone)]
 pub struct AgentPrincipal {
     pub id: i64,
@@ -455,14 +471,17 @@ impl FromRequestParts<AppState> for AgentPrincipal {
                     )
                         .into_response());
                 }
-                let conn = state.db();
-                let _ = crate::activity::touch_external(&conn, p.id, jiff::Timestamp::now());
-                let _ = crate::log::record(
-                    &conn,
-                    Some(p.id),
-                    "api",
-                    &format!("token={id} {} {}", parts.method, parts.uri.path()),
-                );
+                if !state.mcp_limiter.try_attempt(&id.to_string(), jiff::Timestamp::now()) {
+                    return Err((
+                        StatusCode::TOO_MANY_REQUESTS,
+                        [(axum::http::header::RETRY_AFTER, "60")],
+                        axum::Json(serde_json::json!({ "error": "too many calls; try again in a minute" })),
+                    )
+                        .into_response());
+                }
+                if let Some(slot) = parts.extensions.get::<TokenWrite>() {
+                    slot.fill(p.id, *id);
+                }
             }
             return Ok(p);
         }

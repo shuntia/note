@@ -24,6 +24,8 @@ pub const SUPPORTED: &[&str] = &[CURRENT, LEGACY];
 pub const MAX_BODY: usize = tools::MAX_ARGS_BYTES + 4 * 1024;
 const TTL_MS: u64 = 5 * 60 * 1000;
 const MAX_CLIENT_NAME: usize = 64;
+pub const MAX_QUERY_BYTES: usize = 1024;
+const QUERY_FIELDS: &[&str] = &["query", "q", "search", "text"];
 
 const META_VERSION: &str = "io.modelcontextprotocol/protocolVersion";
 const META_CLIENT: &str = "io.modelcontextprotocol/clientInfo";
@@ -268,12 +270,15 @@ async fn call(caller: &Caller, params: &Value, era: Era) -> Result<Value, RpcErr
     let (state, user_id, username, token_id, scope) =
         (caller.state.clone(), caller.user_id, caller.username.clone(), caller.token_id, caller.scope);
     let name = name.to_string();
-    let outcome = tokio::task::spawn_blocking(move || {
-        let run = Run { state: &state, user_id, username: &username, token_id, scope };
-        run.call(&name, &raw, client.as_deref())
+    let joined = tokio::task::spawn_blocking({
+        let state = state.clone();
+        move || {
+            let run = Run { state: &state, user_id, username: &username, token_id, scope };
+            run.call(&name, &raw, client.as_deref())
+        }
     })
-    .await
-    .unwrap_or_else(|e| Err(ToolError::internal(e.to_string())));
+    .await;
+    let outcome = joined.unwrap_or_else(|e| Err(hidden(&state, user_id, "tools/call", &ToolError::internal(e.to_string()))));
     Ok(match outcome {
         Ok(value) => {
             let mut out = json!({ "content": [{ "type": "text", "text": value.to_string() }] });
@@ -290,6 +295,39 @@ async fn call(caller: &Caller, params: &Value, era: Era) -> Result<Value, RpcErr
             "isError": true,
         }),
     })
+}
+
+/// An internal failure as the client sees it: the detail stays in the log.
+fn hidden(state: &AppState, user_id: i64, tool: &str, e: &ToolError) -> ToolError {
+    let _ = crate::log::record(&state.db(), Some(user_id), "mcp_error", &format!("{tool}: {}", e.message));
+    ToolError::internal("internal error")
+}
+
+/// Whether a write's result changed anything: a save that saved an item other
+/// than unchanged or kept, or a removal, or a result of another shape not
+/// marked `ok: false`.
+fn landed(value: &Value) -> bool {
+    let listed = |key: &str| value.get(key).and_then(Value::as_array);
+    match (listed("saved"), listed("removed")) {
+        (None, None) => value.get("ok") != Some(&Value::Bool(false)),
+        (saved, removed) => {
+            saved.is_some_and(|s| s.iter().any(|x| !matches!(x["op"].as_str(), Some("unchanged" | "kept"))))
+                || removed.is_some_and(|r| !r.is_empty())
+        }
+    }
+}
+
+/// A `memory_find` query is embedded before it runs, so its length is held
+/// down first.
+fn query_fits(name: &str, raw: &str) -> Result<(), ToolError> {
+    if name != "memory_find" {
+        return Ok(());
+    }
+    let args: Value = serde_json::from_str(raw).unwrap_or_default();
+    match QUERY_FIELDS.iter().find(|f| args[**f].as_str().is_some_and(|q| q.len() > MAX_QUERY_BYTES)) {
+        Some(field) => Err(ToolError::invalid_args(format!("{field} must be at most {MAX_QUERY_BYTES} bytes"))),
+        None => Ok(()),
+    }
 }
 
 /// A client's self-chosen name, cut to what a log line can hold safely.
@@ -316,13 +354,16 @@ impl Run<'_> {
     fn call(&self, name: &str, raw: &str, client: Option<&str>) -> Result<Value, ToolError> {
         permitted(self.scope, name)?;
         let (out, wrote) = if name == "batch" {
-            match self.batch(raw) {
+            match self.batch(raw).map_err(|e| if e.kind == "internal" { hidden(self.state, self.user_id, name, &e) } else { e }) {
                 Ok((value, wrote)) => (Ok(value), wrote),
                 Err(e) => (Err(e), Vec::new()),
             }
         } else {
             let out = self.one(name, raw);
-            let wrote = if out.is_ok() && tools::writes(name) { vec![name.to_string()] } else { Vec::new() };
+            let wrote = match &out {
+                Ok(v) if tools::writes(name) && landed(v) => vec![name.to_string()],
+                _ => Vec::new(),
+            };
             (out, wrote)
         };
         if !wrote.is_empty() {
@@ -341,7 +382,13 @@ impl Run<'_> {
         out
     }
 
+    /// One call of a tool the Mcp registry offers and the scope allows.
     fn one(&self, name: &str, raw: &str) -> Result<Value, ToolError> {
+        self.dispatched(name, raw).map_err(|e| if e.kind == "internal" { hidden(self.state, self.user_id, name, &e) } else { e })
+    }
+
+    fn dispatched(&self, name: &str, raw: &str) -> Result<Value, ToolError> {
+        query_fits(name, raw)?;
         let vectors = tools::prepare(self.state.embeddings.as_deref(), name, raw);
         let conn = self.state.db();
         let ctx = ToolCtx {
@@ -386,14 +433,16 @@ impl Run<'_> {
             };
             let out = if canonical == "batch" {
                 Err(ToolError::rejected("a batch cannot hold another batch"))
-            } else if offered.contains(&canonical.as_str()) {
-                permitted(self.scope, &canonical).and_then(|()| self.one(&sub.tool, &sub_args))
+            } else if tools::known(&sub.tool).is_none() {
+                Err(ToolError::unknown_tool(format!("no such tool: {}", sub.tool)))
+            } else if !offered.contains(&canonical.as_str()) {
+                Err(ToolError::forbidden(format!("tool {canonical} is not offered here")))
             } else {
-                self.one(&sub.tool, &sub_args)
+                permitted(self.scope, &canonical).and_then(|()| self.one(&canonical, &sub_args))
             };
             results.push(match out {
                 Ok(value) => {
-                    if tools::writes(&canonical) {
+                    if tools::writes(&canonical) && landed(&value) {
                         wrote.push(canonical);
                     }
                     let ok = value.get("ok") != Some(&Value::Bool(false));

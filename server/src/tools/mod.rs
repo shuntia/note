@@ -823,7 +823,7 @@ const TOOLS: &[ToolSpec] = tools![
          for this source are archived and replaced.",
     "memory_find": shapes::memory_find => run!(raw memory_ops::find), embed = Embed::Query, reads = true;
         "Find long-term memories. query ranks matches; id reads them in full; neither lists the newest.",
-    "memory_save": shapes::memory_save => run!(raw memory_ops::save), writes = true, embed = Embed::Items;
+    "memory_save": shapes::memory_save => run!(kind raw memory_ops::save), writes = true, embed = Embed::Items;
         "Write long-term memories; with id only the fields given change.",
     "memory_remove": shapes::memory_remove => run!(raw memory_ops::remove), writes = true;
         "Archive memories no longer true.",

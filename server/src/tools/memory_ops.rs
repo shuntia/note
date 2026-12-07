@@ -3,7 +3,7 @@
 //! memory files of kind `note`.
 
 use super::loose::{self, Envelope, Obj, Ref};
-use super::{ToolCtx, ToolError};
+use super::{SessionKind, ToolCtx, ToolError};
 use crate::memory::{self, MemoryFile, NOTE};
 use crate::notes::{self, Change, NoteError, Outcome};
 use rusqlite::Connection;
@@ -264,11 +264,14 @@ struct Writer<'a> {
     env: Envelope,
     tz: jiff::tz::TimeZone,
     made: Vec<Made>,
+    /// Whether a working note may be settled into memory; working notes are
+    /// Note's own, so an outside agent's session may not.
+    settles: bool,
 }
 
 impl<'a> Writer<'a> {
     fn new(conn: &'a Connection, ctx: &'a ToolCtx<'a>) -> Self {
-        Writer { conn, ctx, env: Envelope::default(), tz: super::task_ops::user_tz(ctx), made: Vec::new() }
+        Writer { conn, ctx, env: Envelope::default(), tz: super::task_ops::user_tz(ctx), made: Vec::new(), settles: true }
     }
 
     fn saved(&mut self, r: &Ref, id: &str, title: &str, kind: &str, op: &str) -> &mut Value {
@@ -405,6 +408,10 @@ impl<'a> Writer<'a> {
                     Ok(())
                 }
                 Ok(Found::Note(n)) => match item.kind {
+                    Some(k) if k != NOTE && !self.settles => Err(ToolError::forbidden(format!(
+                        "{} is a working note, which is Note's own; it cannot be settled from here",
+                        notes::short(&n.id)
+                    ))),
                     Some(k) if k != NOTE => self.settle(r, &n, k, item),
                     _ => {
                         self.env.refused(r, format!("{} is a working note; note_save changes it", notes::short(&n.id)));
@@ -677,10 +684,11 @@ impl<'a> Writer<'a> {
 
 /// `memory_save`: memories and notes made, changed, kept, settled or replaced,
 /// item by item.
-pub fn save(conn: &Connection, ctx: &ToolCtx, raw: &str) -> Result<Value, ToolError> {
+pub fn save(conn: &Connection, ctx: &ToolCtx, kind: SessionKind, raw: &str) -> Result<Value, ToolError> {
     let mut o = Obj::new(loose::args(raw)?);
     let (items, warning) = loose::items(&mut o, ITEMS, ITEM_ALIASES, ITEM_FIELDS);
     let mut w = Writer::new(conn, ctx);
+    w.settles = kind != SessionKind::Mcp;
     if let Some(warning) = warning {
         w.env.warn(warning);
     }
@@ -971,6 +979,19 @@ mod tests {
         let f = crate::memory::read(tmp.path(), USER, &id(&out, 0)).unwrap().unwrap();
         assert_eq!((f.category.as_str(), f.summary.as_str()), ("procedural", "prefers short check-ins"));
         assert!(notes(&conn, &tmp).is_empty());
+    }
+
+    #[test]
+    fn an_outside_agent_cannot_settle_notes_working_note() {
+        let (conn, tmp) = env();
+        let note = id(&talk(&conn, &tmp, "note_save", json!({"title": "prefers short check-ins"})), 0);
+        let args = json!({"items": [{"title": "a fact"}, {"id": note, "kind": "procedural"}]}).to_string();
+        let e = dispatch(&conn, &ctx(&tmp), SessionKind::Mcp, "memory_save", &args).unwrap_err();
+        assert_eq!(e.kind, "forbidden", "{}", e.message);
+        assert!(e.message.contains("Note's own"), "{}", e.message);
+        assert_eq!(notes(&conn, &tmp).len(), 1);
+        let out = run(&conn, &tmp, SessionKind::Mcp, "memory_save", json!({"items": [{"title": "a fact"}]}));
+        assert_eq!(out["saved"][0]["op"], "created", "{out}");
     }
 
     #[test]

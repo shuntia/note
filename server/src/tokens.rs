@@ -50,7 +50,7 @@ pub struct Created {
 
 #[derive(Debug, Error)]
 pub enum CreateError {
-    #[error("name must be 1 to {MAX_NAME_LEN} characters")]
+    #[error("name must be 1 to {MAX_NAME_LEN} characters, none of them control characters")]
     InvalidName,
     #[error("at most {MAX_PER_USER} tokens per user")]
     TooMany,
@@ -95,7 +95,7 @@ fn row_to_info(r: &rusqlite::Row) -> rusqlite::Result<TokenInfo> {
 pub fn create(conn: &Connection, user_id: i64, name: &str, scope: Scope) -> Result<Created, CreateError> {
     let name = name.trim();
     let len = name.chars().count();
-    if len == 0 || len > MAX_NAME_LEN {
+    if len == 0 || len > MAX_NAME_LEN || name.chars().any(char::is_control) {
         return Err(CreateError::InvalidName);
     }
     let count: i64 = conn.query_row(
@@ -247,6 +247,9 @@ mod tests {
             create(&conn, uid, "   ", Scope::Write),
             Err(CreateError::InvalidName)
         ));
+        for bad in ["two\nlines", "tab\there", "bell\u{7}", "del\u{7f}"] {
+            assert!(matches!(create(&conn, uid, bad, Scope::Write), Err(CreateError::InvalidName)), "{bad:?}");
+        }
         assert!(matches!(
             create(&conn, uid, &"a".repeat(MAX_NAME_LEN + 1), Scope::Write),
             Err(CreateError::InvalidName)

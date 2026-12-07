@@ -497,7 +497,21 @@ async fn a_token_write_leaves_an_api_row_naming_the_token() {
     let (status, _) = with_bearer(&app, &token, Method::GET, "/api/tasks", None).await;
     assert_eq!(status, StatusCode::OK);
     let (status, _) =
+        with_bearer(&app, &token, Method::PATCH, "/api/tasks/999", Some(r#"{"title":"x"}"#)).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, _) = with_bearer(&app, &token, Method::POST, "/api/tasks", Some(r#"{"title":"#)).await;
+    assert!(status.is_client_error());
+    let external: Option<String> = state
+        .db
+        .lock()
+        .unwrap()
+        .query_row("SELECT last_external_at FROM users WHERE username = 'aki'", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(external, None, "a failed write does not count as the user");
+    let (status, _) =
         with_bearer(&app, &token, Method::POST, "/api/tasks", Some(r#"{"title":"essay"}"#)).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _) = with_cookie(&app, &cookie, Method::POST, "/api/tasks", Some(r#"{"title":"mine"}"#)).await;
     assert_eq!(status, StatusCode::OK);
     let conn = state.db.lock().unwrap();
     let rows: Vec<String> = conn
@@ -508,4 +522,28 @@ async fn a_token_write_leaves_an_api_row_naming_the_token() {
         .collect::<Result<_, _>>()
         .unwrap();
     assert_eq!(rows, [format!("token={id} POST /api/tasks")]);
+}
+
+#[tokio::test]
+async fn token_writes_share_the_mcp_allowance() {
+    let (_, cookie, mut state, _cfg) = common::app_with_logged_in_user_and_state().await;
+    state.mcp_limiter = std::sync::Arc::new(auth::LoginLimiter::per_window(2, 60));
+    let app = note_server::api::router(state);
+    let (_, token) = minted(&app, &cookie, "importer").await;
+    let (status, _) = with_bearer(&app, &token, Method::POST, "/api/tasks", Some(r#"{"title":"a"}"#)).await;
+    assert_eq!(status, StatusCode::OK);
+    let ping = r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#;
+    let (status, _) = with_bearer(&app, &token, Method::POST, "/mcp", Some(ping)).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _) = with_bearer(&app, &token, Method::POST, "/api/tasks", Some(r#"{"title":"b"}"#)).await;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+    let (status, _) = with_bearer(&app, &token, Method::GET, "/api/tasks", None).await;
+    assert_eq!(status, StatusCode::OK, "reads are not counted");
+}
+
+#[tokio::test]
+async fn a_token_name_takes_no_control_characters() {
+    let (app, cookie, _cfg) = common::app_with_logged_in_user().await;
+    let (status, _) = with_cookie(&app, &cookie, Method::POST, "/api/tokens", Some(r#"{"name":"two\nlines"}"#)).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
 }

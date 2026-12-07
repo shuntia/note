@@ -57,9 +57,13 @@ needs the session cookie.
   does not resolve is `401` even with a valid cookie. Disabling the user stops
   their tokens.
 - Minting and revoking log `token_created` / `token_revoked`. A write through a
-  token logs `api` (REST) or `mcp` (a tool call) with the token's id, counts as
-  the user being around, and reads as "via <token name>" in the activity Note
-  sees.
+  token that lands (a 2xx REST answer, or a tool call that changed something)
+  logs `api` or `mcp` with the token's id, counts as the user being around, and
+  reads as "via <token name>" in the activity Note sees, where a run of one
+  token's writes folds into one line and at most 5 of the 30 lines are token
+  writes. Names take no control characters (`422`).
+- A token's REST writes and its `/mcp` calls share one allowance of 120 a
+  minute (`429`).
 
 ## MCP
 
@@ -67,10 +71,12 @@ needs the session cookie.
 Streamable HTTP with JSON replies, in the 2026-07-28 revision and the
 2025-11-25 one (`server/src/mcp.rs`). Only a bearer token gets in: a cookie
 alone is `401` with `WWW-Authenticate: Bearer`. A request with an `Origin`
-must come from Note's own origin (`403`). Bodies are capped at 68 KiB, and each
-token gets 120 calls a minute (`429`). The tools are `SessionKind::Mcp`'s:
-tasks, goals, calendar, day, memory, `context_read` and `batch`; nothing that
-reaches the user, Note's own notes or its prompt.
+must come from Note's own origin (`403`). Bodies are capped at 68 KiB, and a
+`memory_find` query at 1 KiB. The tools are `SessionKind::Mcp`'s: tasks, goals,
+calendar, day, memory, `context_read` and `batch`; nothing that reaches the
+user, Note's own notes or its prompt, and `memory_save` cannot settle a working
+note. An internal failure reaches the client as `internal error`; the detail
+is logged as `mcp_error`.
 
 ## Second factors
 

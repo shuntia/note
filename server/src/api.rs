@@ -100,6 +100,7 @@ pub fn router(state: AppState) -> Router {
         .merge(share_router(state.clone()))
         .merge(crate::invites::routes())
         .merge(crate::mcp::routes())
+        .layer(axum::middleware::from_fn_with_state(state.clone(), token_writes))
         .layer(axum::middleware::from_fn_with_state(state.clone(), same_site_writes))
         .layer(axum::middleware::from_fn_with_state(state.clone(), localized_errors))
         .with_state(state)
@@ -119,6 +120,28 @@ async fn same_site_writes(
         return (StatusCode::FORBIDDEN, Json(serde_json::json!({ "error": "cross-site request refused" }))).into_response();
     }
     next.run(req).await
+}
+
+/// A write a token made counts as the user being around and is logged under
+/// `api` with the token's id, once it has succeeded.
+async fn token_writes(
+    State(state): State<AppState>,
+    mut req: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> axum::response::Response {
+    if req.method().is_safe() {
+        return next.run(req).await;
+    }
+    let slot = auth::TokenWrite::default();
+    req.extensions_mut().insert(slot.clone());
+    let line = format!("{} {}", req.method(), req.uri().path());
+    let res = next.run(req).await;
+    if let (true, Some((user_id, token_id))) = (res.status().is_success(), slot.taken()) {
+        let conn = state.db();
+        let _ = crate::activity::touch_external(&conn, user_id, jiff::Timestamp::now());
+        let _ = crate::log::record(&conn, Some(user_id), "api", &format!("token={token_id} {line}"));
+    }
+    res
 }
 
 /// A body a cookie carried must say it is JSON, which a cross-site form cannot.

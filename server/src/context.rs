@@ -159,6 +159,7 @@ const OPERATIONAL_LOG_KINDS: &[&str] = &[
     "delivery_ok",
     "llm_usage",
     "login_error",
+    "mcp_error",
     "memory_embed_error",
     "memory_expired",
     "nightly_notes_missing",
@@ -859,15 +860,35 @@ fn recent_activity(conn: &Connection, user_id: i64) -> Result<Vec<(String, Strin
          WHERE user_id = ?1 AND kind NOT IN ({denied})
                AND kind NOT LIKE 'admin\\_%' ESCAPE '\\'
                AND kind NOT LIKE 'share\\_%' ESCAPE '\\'
-         ORDER BY id DESC LIMIT 30"
+         ORDER BY id DESC LIMIT {ACTIVITY_SCAN}"
     ))?;
     let rows: Vec<(String, String, String)> = stmt
         .query_map([user_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
         .collect::<rusqlite::Result<_>>()?;
-    rows.into_iter()
-        .map(|(ts, kind, detail)| {
+    let mut kept: Vec<(String, String, String, usize)> = Vec::new();
+    let (mut token_rows, mut full) = (0, false);
+    for (ts, kind, detail) in rows {
+        if matches!(kind.as_str(), "mcp" | "api") {
+            let token = token_of(&detail);
+            if let Some(last) = kept.last_mut().filter(|l| !full && l.1 == kind && token.is_some() && token_of(&l.2) == token) {
+                last.3 += 1;
+                continue;
+            }
+            if token_rows == ACTIVITY_TOKEN_ROWS {
+                full = true;
+                continue;
+            }
+            token_rows += 1;
+        }
+        kept.push((ts, kind, detail, 0));
+        if kept.len() == ACTIVITY_ROWS {
+            break;
+        }
+    }
+    kept.into_iter()
+        .map(|(ts, kind, detail, more)| {
             let detail = match kind.as_str() {
-                "mcp" | "api" => via_token(conn, user_id, &detail)?,
+                "mcp" | "api" => via_token(conn, user_id, &detail, more)?,
                 _ => detail,
             };
             Ok((ts, kind, detail))
@@ -875,8 +896,19 @@ fn recent_activity(conn: &Connection, user_id: i64) -> Result<Vec<(String, Strin
         .collect()
 }
 
-/// A token write's `token=<id> <what>` row as `<what> via <token name>`.
-fn via_token(conn: &Connection, user_id: i64, detail: &str) -> Result<String> {
+const ACTIVITY_ROWS: usize = 30;
+/// Of `ACTIVITY_ROWS`, how many may be writes through a token, so a busy
+/// outside agent cannot push everything else out.
+const ACTIVITY_TOKEN_ROWS: usize = 5;
+const ACTIVITY_SCAN: usize = 300;
+
+fn token_of(detail: &str) -> Option<i64> {
+    detail.strip_prefix("token=")?.split(' ').next()?.parse().ok()
+}
+
+/// A token write's `token=<id> <what>` row as `<what> via <token name>`, with
+/// the count of the same token's writes folded into it.
+fn via_token(conn: &Connection, user_id: i64, detail: &str, more: usize) -> Result<String> {
     let Some((id, what)) = detail
         .strip_prefix("token=")
         .and_then(|rest| rest.split_once(' '))
@@ -887,7 +919,7 @@ fn via_token(conn: &Connection, user_id: i64, detail: &str) -> Result<String> {
     let what = what.split(" client=").next().unwrap_or(what);
     let what = what.strip_prefix("tool=").unwrap_or(what);
     let name = crate::tokens::name_of(conn, user_id, id)?.unwrap_or_else(|| format!("token {id}"));
-    Ok(format!("{what} via {name}"))
+    Ok(if more == 0 { format!("{what} via {name}") } else { format!("{what} via {name} (+{more} more)") })
 }
 
 /// `text` split at its `# ` headings: each heading with the lines under it.
@@ -1668,6 +1700,36 @@ mod tests {
         let rows = recent_activity(&conn, uid).unwrap();
         let details: Vec<&str> = rows.iter().map(|r| r.2.as_str()).collect();
         assert_eq!(details, ["batch:task_save,day_save via token 999", "POST /api/tasks via Claude Code", "task_save via Claude Code"]);
+    }
+
+    #[test]
+    fn token_writes_fold_together_and_take_at_most_five_rows() {
+        let (conn, uid) = user();
+        let a = crate::tokens::create(&conn, uid, "A", crate::tokens::Scope::Write).unwrap().info.id;
+        let b = crate::tokens::create(&conn, uid, "B", crate::tokens::Scope::Write).unwrap().info.id;
+        crate::log::record(&conn, Some(uid), "task_created", "first").unwrap();
+        for i in 0..40 {
+            let t = if (i / 4) % 2 == 0 { a } else { b };
+            crate::log::record(&conn, Some(uid), "mcp", &format!("token={t} tool=task_save")).unwrap();
+        }
+        for i in 0..3 {
+            crate::log::record(&conn, Some(uid), "mcp", &format!("token={a} tool=day_save n={i}")).unwrap();
+        }
+        let rows = recent_activity(&conn, uid).unwrap();
+        let details: Vec<&str> = rows.iter().map(|r| r.2.as_str()).collect();
+        assert_eq!(
+            details,
+            [
+                "day_save n=2 via A (+2 more)",
+                "task_save via B (+3 more)",
+                "task_save via A (+3 more)",
+                "task_save via B (+3 more)",
+                "task_save via A (+3 more)",
+                "first",
+            ]
+        );
+        crate::log::record(&conn, Some(uid), "mcp_error", "x").unwrap();
+        assert_eq!(recent_activity(&conn, uid).unwrap().len(), 6, "an mcp_error row is operational");
     }
 
     #[test]

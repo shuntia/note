@@ -312,6 +312,84 @@ async fn a_refusal_and_a_tool_error_come_back_as_error_results() {
 }
 
 #[tokio::test]
+async fn only_writes_that_landed_are_logged() {
+    let (app, cookie, state, _cfg) = setup().await;
+    let (id, token) = mint(&app, &cookie, "cli", "write").await;
+    tool(&app, &token, "task_save", json!({ "tasks": [{ "title": "Write the history essay" }] })).await;
+    assert!(last_external(&state).is_some());
+    state.db.lock().unwrap().execute("UPDATE users SET last_external_at = NULL", []).unwrap();
+    tool(&app, &token, "task_save", json!({ "tasks": [{ "title": "Write teh history essay" }] })).await;
+    assert_eq!(last_external(&state), None, "a refused save does not count as the user");
+    tool(&app, &token, "batch", json!({ "calls": [
+        { "tool": "task_save", "args": { "tasks": [{ "title": "Write teh history essay" }] } },
+        { "tool": "goal_save", "args": { "goals": [{ "title": "Pass the exam" }] } },
+    ] })).await;
+    assert_eq!(
+        mcp_rows(&state),
+        [format!("token={id} tool=task_save client=test-client"), format!("token={id} tool=batch:goal_save client=test-client")]
+    );
+    tool(&app, &token, "batch", json!({ "calls": [
+        { "tool": "task_save", "args": { "tasks": [{ "title": "Write teh history essay" }] } },
+    ] })).await;
+    assert_eq!(mcp_rows(&state).len(), 2, "a batch whose writes were all refused leaves no row");
+}
+
+struct Counting(std::sync::atomic::AtomicUsize);
+
+impl note_server::providers::EmbeddingsProvider for Counting {
+    fn embed(&self, texts: &[&str]) -> anyhow::Result<Vec<Vec<f32>>> {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Ok(texts.iter().map(|_| vec![1.0, 0.0]).collect())
+    }
+}
+
+#[tokio::test]
+async fn a_batch_refuses_tools_outside_mcp_and_long_queries_before_embedding_them() {
+    let (_, cookie, mut state, _cfg) = setup().await;
+    let counting = std::sync::Arc::new(Counting(std::sync::atomic::AtomicUsize::new(0)));
+    state.embeddings = Some(counting.clone());
+    let app = note_server::api::router(state);
+    let (_, token) = mint(&app, &cookie, "cli", "write").await;
+    let long = "x".repeat(note_server::mcp::MAX_QUERY_BYTES + 1);
+    let out = tool(&app, &token, "batch", json!({ "calls": [
+        { "tool": "inbox_decide", "args": { "outcome": "remembered", "reason": "r", "facts": [{ "summary": "s", "body": "b" }] } },
+        { "tool": "wake_save", "args": {} },
+        { "tool": "no_such_tool", "args": {} },
+        { "tool": "memory_find", "args": { "query": long } },
+        { "tool": "memory_find", "args": { "q": long } },
+    ] })).await;
+    let kinds: Vec<&str> = out["structuredContent"]["results"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["error"]["kind"].as_str().unwrap())
+        .collect();
+    assert_eq!(kinds, ["forbidden", "forbidden", "unknown_tool", "invalid_args", "invalid_args"], "{out}");
+    let direct = tool(&app, &token, "memory_find", json!({ "query": long })).await;
+    assert_eq!(direct["isError"], true, "{direct}");
+    assert_eq!(counting.0.load(std::sync::atomic::Ordering::SeqCst), 0);
+    tool(&app, &token, "memory_find", json!({ "query": "short" })).await;
+    assert_eq!(counting.0.load(std::sync::atomic::Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn an_internal_failure_reaches_the_client_as_internal_error_and_the_log_keeps_the_detail() {
+    let (app, cookie, state, cfg) = setup().await;
+    let (_, token) = mint(&app, &cookie, "cli", "write").await;
+    std::fs::write(cfg.path().join("defaults/user.toml"), "not = [valid").unwrap();
+    let out = tool(&app, &token, "context_read", json!({})).await;
+    let err: Value = serde_json::from_str(out["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(err, json!({ "kind": "internal", "message": "internal error" }));
+    let logged: String = state
+        .db
+        .lock()
+        .unwrap()
+        .query_row("SELECT detail FROM event_log WHERE kind = 'mcp_error'", [], |r| r.get(0))
+        .unwrap();
+    assert!(logged.starts_with("context_read: ") && logged.len() > "context_read: ".len(), "{logged}");
+}
+
+#[tokio::test]
 async fn a_read_token_is_refused_every_write_tool_inside_a_batch_too() {
     let (app, cookie, state, _cfg) = setup().await;
     let (_, token) = mint(&app, &cookie, "peek", "read").await;
