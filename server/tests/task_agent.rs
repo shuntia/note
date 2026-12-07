@@ -97,7 +97,7 @@ async fn tasks_json(app: &axum::Router, cookie: &str) -> serde_json::Value {
 
 fn token_for(state: &note_server::AppState, user_id: i64) -> String {
     let conn = state.db.lock().unwrap();
-    tokens::create(&conn, user_id, "importer").unwrap().token
+    tokens::create(&conn, user_id, "importer", tokens::Scope::Write).unwrap().token
 }
 
 #[tokio::test]

@@ -864,7 +864,30 @@ fn recent_activity(conn: &Connection, user_id: i64) -> Result<Vec<(String, Strin
     let rows: Vec<(String, String, String)> = stmt
         .query_map([user_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
         .collect::<rusqlite::Result<_>>()?;
-    Ok(rows)
+    rows.into_iter()
+        .map(|(ts, kind, detail)| {
+            let detail = match kind.as_str() {
+                "mcp" | "api" => via_token(conn, user_id, &detail)?,
+                _ => detail,
+            };
+            Ok((ts, kind, detail))
+        })
+        .collect()
+}
+
+/// A token write's `token=<id> <what>` row as `<what> via <token name>`.
+fn via_token(conn: &Connection, user_id: i64, detail: &str) -> Result<String> {
+    let Some((id, what)) = detail
+        .strip_prefix("token=")
+        .and_then(|rest| rest.split_once(' '))
+        .and_then(|(id, what)| Some((id.parse::<i64>().ok()?, what)))
+    else {
+        return Ok(detail.to_string());
+    };
+    let what = what.split(" client=").next().unwrap_or(what);
+    let what = what.strip_prefix("tool=").unwrap_or(what);
+    let name = crate::tokens::name_of(conn, user_id, id)?.unwrap_or_else(|| format!("token {id}"));
+    Ok(format!("{what} via {name}"))
 }
 
 /// `text` split at its `# ` headings: each heading with the lines under it.
@@ -1632,6 +1655,19 @@ mod tests {
         let rows = recent_activity(&conn, 1).unwrap();
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].1, "task_created");
+    }
+
+    #[test]
+    fn token_writes_read_as_via_the_tokens_name() {
+        let (conn, uid) = user();
+        let made = crate::tokens::create(&conn, uid, "Claude Code", crate::tokens::Scope::Write).unwrap();
+        let id = made.info.id;
+        crate::log::record(&conn, Some(uid), "mcp", &format!("token={id} tool=task_save client=claude-code")).unwrap();
+        crate::log::record(&conn, Some(uid), "api", &format!("token={id} POST /api/tasks")).unwrap();
+        crate::log::record(&conn, Some(uid), "mcp", "token=999 tool=batch:task_save,day_save").unwrap();
+        let rows = recent_activity(&conn, uid).unwrap();
+        let details: Vec<&str> = rows.iter().map(|r| r.2.as_str()).collect();
+        assert_eq!(details, ["batch:task_save,day_save via token 999", "POST /api/tasks via Claude Code", "task_save via Claude Code"]);
     }
 
     #[test]

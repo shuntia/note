@@ -72,7 +72,7 @@ async fn notes_own_page_and_non_browser_clients_still_write() {
 #[tokio::test]
 async fn a_bearer_token_writes_from_anywhere() {
     let (app, cookie, _cfg) = common::app_with_logged_in_user().await;
-    let (status, made) = send(&app, post("/api/tokens", &cookie), r#"{"name":"script"}"#).await;
+    let (status, made) = send(&app, post("/api/tokens", &cookie), r#"{"name":"script","scope":"write"}"#).await;
     assert_eq!(status, StatusCode::OK, "{made}");
     let token = made["token"].as_str().unwrap();
     let bearer = || {

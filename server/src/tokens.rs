@@ -1,6 +1,6 @@
 use base64::Engine;
 use rusqlite::{Connection, OptionalExtension};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use thiserror::Error;
 
@@ -9,10 +9,33 @@ pub const MAX_PER_USER: usize = 20;
 pub const MAX_NAME_LEN: usize = 64;
 const TOUCH_INTERVAL_SECS: i64 = 60;
 
+/// What a token may do: `read` looks, `write` also changes.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Scope {
+    #[default]
+    Read,
+    Write,
+}
+
+impl Scope {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Read => "read",
+            Self::Write => "write",
+        }
+    }
+
+    fn parse(s: &str) -> Self {
+        if s == "write" { Self::Write } else { Self::Read }
+    }
+}
+
 #[derive(Debug, Serialize)]
 pub struct TokenInfo {
     pub id: i64,
     pub name: String,
+    pub scope: Scope,
     pub created_at: String,
     pub last_used_at: Option<String>,
 }
@@ -40,6 +63,7 @@ pub struct Resolved {
     pub token_id: i64,
     pub user_id: i64,
     pub username: String,
+    pub scope: Scope,
 }
 
 pub fn generate_secret() -> String {
@@ -56,18 +80,19 @@ pub fn hash_secret(secret: &str) -> String {
     data_encoding::HEXLOWER.encode(&Sha256::digest(secret.as_bytes()))
 }
 
-const COLS: &str = "id, name, created_at, last_used_at";
+const COLS: &str = "id, name, scope, created_at, last_used_at";
 
 fn row_to_info(r: &rusqlite::Row) -> rusqlite::Result<TokenInfo> {
     Ok(TokenInfo {
         id: r.get(0)?,
         name: r.get(1)?,
-        created_at: r.get(2)?,
-        last_used_at: r.get(3)?,
+        scope: Scope::parse(&r.get::<_, String>(2)?),
+        created_at: r.get(3)?,
+        last_used_at: r.get(4)?,
     })
 }
 
-pub fn create(conn: &Connection, user_id: i64, name: &str) -> Result<Created, CreateError> {
+pub fn create(conn: &Connection, user_id: i64, name: &str, scope: Scope) -> Result<Created, CreateError> {
     let name = name.trim();
     let len = name.chars().count();
     if len == 0 || len > MAX_NAME_LEN {
@@ -84,12 +109,13 @@ pub fn create(conn: &Connection, user_id: i64, name: &str) -> Result<Created, Cr
     let token = generate_secret();
     let created_at = jiff::Timestamp::now().to_string();
     conn.execute(
-        "INSERT INTO api_tokens (user_id, name, token_hash, created_at) VALUES (?1, ?2, ?3, ?4)",
-        (user_id, name, hash_secret(&token), &created_at),
+        "INSERT INTO api_tokens (user_id, name, scope, token_hash, created_at) VALUES (?1, ?2, ?3, ?4, ?5)",
+        (user_id, name, scope.as_str(), hash_secret(&token), &created_at),
     )?;
     let info = TokenInfo {
         id: conn.last_insert_rowid(),
         name: name.to_string(),
+        scope,
         created_at,
         last_used_at: None,
     };
@@ -102,6 +128,13 @@ pub fn list(conn: &Connection, user_id: i64) -> rusqlite::Result<Vec<TokenInfo>>
     ))?;
     let rows = stmt.query_map([user_id], row_to_info)?;
     rows.collect()
+}
+
+/// The name of one of this user's tokens; `None` once it is revoked.
+pub fn name_of(conn: &Connection, user_id: i64, id: i64) -> rusqlite::Result<Option<String>> {
+    conn.prepare_cached("SELECT name FROM api_tokens WHERE id = ?1 AND user_id = ?2")?
+        .query_row((id, user_id), |r| r.get(0))
+        .optional()
 }
 
 /// Returns the removed token, or `None` when the id is not this user's.
@@ -128,16 +161,16 @@ pub fn resolve(
     secret: &str,
     now: jiff::Timestamp,
 ) -> rusqlite::Result<Option<Resolved>> {
-    let row: Option<(i64, i64, String, bool, Option<String>)> = conn
+    let row: Option<(i64, i64, String, bool, Option<String>, String)> = conn
         .query_row(
-            "SELECT t.id, t.user_id, u.username, u.disabled, t.last_used_at
+            "SELECT t.id, t.user_id, u.username, u.disabled, t.last_used_at, t.scope
              FROM api_tokens t JOIN users u ON u.id = t.user_id
              WHERE t.token_hash = ?1",
             [hash_secret(secret)],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)),
         )
         .optional()?;
-    let Some((token_id, user_id, username, disabled, last_used_at)) = row else {
+    let Some((token_id, user_id, username, disabled, last_used_at, scope)) = row else {
         return Ok(None);
     };
     if disabled {
@@ -157,6 +190,7 @@ pub fn resolve(
         token_id,
         user_id,
         username,
+        scope: Scope::parse(&scope),
     }))
 }
 
@@ -186,7 +220,7 @@ mod tests {
     #[test]
     fn create_stores_only_the_hash_and_resolves_the_plaintext() {
         let (conn, uid) = db_with_user();
-        let made = create(&conn, uid, "  cli  ").unwrap();
+        let made = create(&conn, uid, "  cli  ", Scope::Write).unwrap();
         assert_eq!(made.info.name, "cli");
         assert!(made.token.starts_with(PREFIX));
         let stored: String = conn
@@ -210,19 +244,19 @@ mod tests {
     fn name_is_validated_and_count_is_capped() {
         let (conn, uid) = db_with_user();
         assert!(matches!(
-            create(&conn, uid, "   "),
+            create(&conn, uid, "   ", Scope::Write),
             Err(CreateError::InvalidName)
         ));
         assert!(matches!(
-            create(&conn, uid, &"a".repeat(MAX_NAME_LEN + 1)),
+            create(&conn, uid, &"a".repeat(MAX_NAME_LEN + 1), Scope::Write),
             Err(CreateError::InvalidName)
         ));
-        assert!(create(&conn, uid, &"あ".repeat(MAX_NAME_LEN)).is_ok());
+        assert!(create(&conn, uid, &"あ".repeat(MAX_NAME_LEN), Scope::Write).is_ok());
         for i in 1..MAX_PER_USER {
-            create(&conn, uid, &format!("t{i}")).unwrap();
+            create(&conn, uid, &format!("t{i}"), Scope::Write).unwrap();
         }
         assert!(matches!(
-            create(&conn, uid, "one more"),
+            create(&conn, uid, "one more", Scope::Write),
             Err(CreateError::TooMany)
         ));
     }
@@ -231,8 +265,8 @@ mod tests {
     fn list_and_revoke_are_scoped_to_the_owner() {
         let (conn, uid) = db_with_user();
         let other = crate::auth::create_user(&conn, "bo", "pw", false).unwrap();
-        let mine = create(&conn, uid, "mine").unwrap();
-        let theirs = create(&conn, other, "theirs").unwrap();
+        let mine = create(&conn, uid, "mine", Scope::Write).unwrap();
+        let theirs = create(&conn, other, "theirs", Scope::Write).unwrap();
 
         let names: Vec<String> = list(&conn, uid)
             .unwrap()
@@ -251,9 +285,22 @@ mod tests {
     }
 
     #[test]
+    fn the_scope_is_listed_and_resolved_as_minted() {
+        let (conn, uid) = db_with_user();
+        let looks = create(&conn, uid, "looks", Scope::Read).unwrap();
+        let acts = create(&conn, uid, "acts", Scope::Write).unwrap();
+        let scopes: Vec<Scope> = list(&conn, uid).unwrap().into_iter().map(|t| t.scope).collect();
+        assert_eq!(scopes, [Scope::Read, Scope::Write]);
+        assert_eq!(resolve(&conn, &looks.token, t0()).unwrap().unwrap().scope, Scope::Read);
+        assert_eq!(resolve(&conn, &acts.token, t0()).unwrap().unwrap().scope, Scope::Write);
+        assert_eq!(name_of(&conn, uid, acts.info.id).unwrap().as_deref(), Some("acts"));
+        assert_eq!(name_of(&conn, uid + 1, acts.info.id).unwrap(), None);
+    }
+
+    #[test]
     fn disabled_users_tokens_do_not_resolve() {
         let (conn, uid) = db_with_user();
-        let made = create(&conn, uid, "cli").unwrap();
+        let made = create(&conn, uid, "cli", Scope::Write).unwrap();
         conn.execute("UPDATE users SET disabled = 1 WHERE id = ?1", [uid])
             .unwrap();
         assert!(resolve(&conn, &made.token, t0()).unwrap().is_none());
@@ -262,7 +309,7 @@ mod tests {
     #[test]
     fn last_used_is_written_at_most_once_a_minute() {
         let (conn, uid) = db_with_user();
-        let made = create(&conn, uid, "cli").unwrap();
+        let made = create(&conn, uid, "cli", Scope::Write).unwrap();
         let last = |conn: &Connection| -> Option<String> {
             conn.query_row(
                 "SELECT last_used_at FROM api_tokens WHERE id = ?1",

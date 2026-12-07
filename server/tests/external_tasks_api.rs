@@ -55,7 +55,7 @@ async fn with_cookie(
 
 async fn token_for(app: &axum::Router, cookie: &str, name: &str) -> String {
     let (status, v) =
-        with_cookie(app, cookie, Method::POST, "/api/tokens", Some(&format!(r#"{{"name":"{name}"}}"#)))
+        with_cookie(app, cookie, Method::POST, "/api/tokens", Some(&format!(r#"{{"name":"{name}","scope":"write"}}"#)))
             .await;
     assert_eq!(status, StatusCode::OK, "{v}");
     v["token"].as_str().unwrap().to_string()

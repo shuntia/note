@@ -41,7 +41,7 @@ async fn an_api_token_write_is_not_presence() {
     let (app, _cookie, state, _cfg) = common::app_with_logged_in_user_and_state().await;
     let secret = {
         let conn = state.db();
-        note_server::tokens::create(&conn, 1, "script").unwrap().token
+        note_server::tokens::create(&conn, 1, "script", note_server::tokens::Scope::Write).unwrap().token
     };
     let res = app
         .oneshot(

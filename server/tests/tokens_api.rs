@@ -71,7 +71,7 @@ async fn mint(app: &axum::Router, cookie: &str, name: &str) -> (StatusCode, serd
         cookie,
         Method::POST,
         "/api/tokens",
-        Some(&format!(r#"{{"name":"{name}"}}"#)),
+        Some(&format!(r#"{{"name":"{name}","scope":"write"}}"#)),
     )
     .await
 }
@@ -432,4 +432,80 @@ async fn another_users_token_cannot_touch_my_tasks() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(list.as_array().unwrap().len(), 1, "{list}");
     assert_eq!(list[0]["title"], "mine");
+}
+
+#[tokio::test]
+async fn a_token_is_read_only_unless_minted_for_writing() {
+    let (app, cookie, _cfg) = common::app_with_logged_in_user().await;
+    let (status, made) =
+        with_cookie(&app, &cookie, Method::POST, "/api/tokens", Some(r#"{"name":"peek"}"#)).await;
+    assert_eq!(status, StatusCode::OK, "{made}");
+    assert_eq!(made["scope"], "read");
+    let (_, wrote) = mint(&app, &cookie, "acts").await;
+    assert_eq!(wrote["scope"], "write");
+    let (_, list) = with_cookie(&app, &cookie, Method::GET, "/api/tokens", None).await;
+    let scopes: Vec<&str> = list.as_array().unwrap().iter().map(|t| t["scope"].as_str().unwrap()).collect();
+    assert_eq!(scopes, ["read", "write"]);
+    let (status, _) =
+        with_cookie(&app, &cookie, Method::POST, "/api/tokens", Some(r#"{"name":"x","scope":"admin"}"#)).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+}
+
+#[tokio::test]
+async fn a_read_token_reads_and_is_refused_every_write() {
+    let (app, cookie, state, _cfg) = common::app_with_logged_in_user_and_state().await;
+    let (_, made) =
+        with_cookie(&app, &cookie, Method::POST, "/api/tokens", Some(r#"{"name":"peek"}"#)).await;
+    let token = made["token"].as_str().unwrap();
+    let (status, task) =
+        with_cookie(&app, &cookie, Method::POST, "/api/tasks", Some(r#"{"title":"essay"}"#)).await;
+    assert_eq!(status, StatusCode::OK, "{task}");
+    let id = task["id"].as_i64().unwrap();
+
+    for path in ["/api/tasks", "/api/calendar"] {
+        let (status, _) = with_bearer(&app, token, Method::GET, path, None).await;
+        assert_eq!(status, StatusCode::OK, "{path}");
+    }
+    let writes = [
+        (Method::POST, "/api/tasks".to_string(), Some(r#"{"title":"x"}"#)),
+        (Method::PATCH, format!("/api/tasks/{id}"), Some(r#"{"title":"y"}"#)),
+        (Method::DELETE, format!("/api/tasks/{id}"), None),
+        (Method::POST, format!("/api/tasks/{id}/agent"), Some("{}")),
+        (Method::PUT, "/api/tasks/by-external/x1".to_string(), Some(r#"{"title":"x"}"#)),
+        (Method::POST, "/api/agent/inbox".to_string(), Some("{}")),
+        (Method::PUT, "/api/calendar/by-external/c1".to_string(), Some("{}")),
+        (Method::DELETE, "/api/calendar/by-external/c1".to_string(), None),
+    ];
+    for (method, path, body) in writes {
+        let (status, v) = with_bearer(&app, token, method.clone(), &path, body).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{method} {path}");
+        assert_eq!(v["error"], "token is read-only", "{method} {path}");
+    }
+    let (status, _) =
+        with_cookie(&app, &cookie, Method::PATCH, &format!("/api/tasks/{id}"), Some(r#"{"title":"y"}"#)).await;
+    assert_eq!(status, StatusCode::OK, "a cookie is unaffected");
+    let conn = state.db.lock().unwrap();
+    let api_rows: i64 =
+        conn.query_row("SELECT COUNT(*) FROM event_log WHERE kind = 'api'", [], |r| r.get(0)).unwrap();
+    assert_eq!(api_rows, 0, "a refused write leaves no row");
+}
+
+#[tokio::test]
+async fn a_token_write_leaves_an_api_row_naming_the_token() {
+    let (app, cookie, state, _cfg) = common::app_with_logged_in_user_and_state().await;
+    let (id, token) = minted(&app, &cookie, "importer").await;
+    let (status, _) = with_bearer(&app, &token, Method::GET, "/api/tasks", None).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _) =
+        with_bearer(&app, &token, Method::POST, "/api/tasks", Some(r#"{"title":"essay"}"#)).await;
+    assert_eq!(status, StatusCode::OK);
+    let conn = state.db.lock().unwrap();
+    let rows: Vec<String> = conn
+        .prepare("SELECT detail FROM event_log WHERE kind = 'api'")
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(rows, [format!("token={id} POST /api/tasks")]);
 }

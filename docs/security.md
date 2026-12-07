@@ -38,11 +38,14 @@
 ## API tokens
 
 Long-lived bearer tokens for scripts and other agents. They reach the task
-routes and the calendar's by-external routes only; everything else needs the
-session cookie.
+routes, the calendar's by-external routes and `/mcp` only; everything else
+needs the session cookie.
 
-- Settings → API tokens, or `POST /api/tokens {name}` →
-  `{id, name, created_at, last_used_at, token}`. The `token` (`note_…`) is shown
+- Settings → API tokens, or `POST /api/tokens {name, scope}` →
+  `{id, name, scope, created_at, last_used_at, token}`. `scope` is `read`
+  (the default: `GET` routes, and the `*_find` tools and `context_read` at
+  `/mcp`) or `write` (everything). A `read` token on any other method is
+  `403 {"error":"token is read-only"}`. The `token` (`note_…`) is shown
   once; only its SHA-256 is stored. `GET /api/tokens` lists them;
   `DELETE /api/tokens/{id}` revokes. Names are 1–64 characters (`422`); at most
   20 per user (`409`).
@@ -53,7 +56,21 @@ session cookie.
   `POST /api/tasks/{id}/agent` and `POST /api/agent/inbox`. A bearer header that
   does not resolve is `401` even with a valid cookie. Disabling the user stops
   their tokens.
-- Minting and revoking log `token_created` / `token_revoked`.
+- Minting and revoking log `token_created` / `token_revoked`. A write through a
+  token logs `api` (REST) or `mcp` (a tool call) with the token's id, counts as
+  the user being around, and reads as "via <token name>" in the activity Note
+  sees.
+
+## MCP
+
+`POST /mcp` serves the agent tools over the Model Context Protocol, stateless
+Streamable HTTP with JSON replies, in the 2026-07-28 revision and the
+2025-11-25 one (`server/src/mcp.rs`). Only a bearer token gets in: a cookie
+alone is `401` with `WWW-Authenticate: Bearer`. A request with an `Origin`
+must come from Note's own origin (`403`). Bodies are capped at 68 KiB, and each
+token gets 120 calls a minute (`429`). The tools are `SessionKind::Mcp`'s:
+tasks, goals, calendar, day, memory, `context_read` and `batch`; nothing that
+reaches the user, Note's own notes or its prompt.
 
 ## Second factors
 

@@ -1,4 +1,4 @@
-use crate::auth::{self, CurrentUser, TaskPrincipal};
+use crate::auth::{self, CurrentUser, AgentPrincipal};
 use crate::text::{self, Lang};
 use crate::AppState;
 use axum::extract::{Path, Query, State};
@@ -99,6 +99,7 @@ pub fn router(state: AppState) -> Router {
         .nest("/api/admin", crate::admin::routes())
         .merge(share_router(state.clone()))
         .merge(crate::invites::routes())
+        .merge(crate::mcp::routes())
         .layer(axum::middleware::from_fn_with_state(state.clone(), same_site_writes))
         .layer(axum::middleware::from_fn_with_state(state.clone(), localized_errors))
         .with_state(state)
@@ -695,7 +696,7 @@ fn user_zone(state: &AppState, username: &str) -> jiff::tz::TimeZone {
     crate::triggers::timezone(&state.config_dir, username)
 }
 
-async fn tasks_list(user: TaskPrincipal, State(state): State<AppState>) -> impl IntoResponse {
+async fn tasks_list(user: AgentPrincipal, State(state): State<AppState>) -> impl IntoResponse {
     let tz = user_zone(&state, &user.username);
     let conn = state.db();
     let listed = crate::tasks::list(&conn, user.id).and_then(|mut ts| {
@@ -793,16 +794,16 @@ fn put_order(state: &AppState, user: &CurrentUser, date: jiff::civil::Date, task
 fn default_source(via: &auth::Credential) -> &'static str {
     match via {
         auth::Credential::Session => "manual",
-        auth::Credential::Token(_) => "import",
+        auth::Credential::Token { .. } => "import",
     }
 }
 
 async fn tasks_create(
-    user: TaskPrincipal,
+    user: AgentPrincipal,
     State(state): State<AppState>,
     Json(mut req): Json<crate::tasks::NewTask>,
 ) -> impl IntoResponse {
-    if matches!(user.via, auth::Credential::Token(_)) && req.source.as_deref() == Some("manual") {
+    if matches!(user.via, auth::Credential::Token { .. }) && req.source.as_deref() == Some("manual") {
         return (
             StatusCode::UNPROCESSABLE_ENTITY,
             Json(serde_json::json!({ "error": "a token cannot write source manual" })),
@@ -823,7 +824,7 @@ async fn tasks_create(
 }
 
 async fn tasks_update(
-    user: TaskPrincipal,
+    user: AgentPrincipal,
     State(state): State<AppState>,
     Path(id): Path<i64>,
     Json(mut patch): Json<crate::tasks::TaskPatch>,
@@ -852,7 +853,7 @@ struct SplitReq {
 }
 
 async fn task_split(
-    user: TaskPrincipal,
+    user: AgentPrincipal,
     State(state): State<AppState>,
     Path(id): Path<i64>,
     Json(req): Json<SplitReq>,
@@ -866,7 +867,7 @@ async fn task_split(
 }
 
 async fn task_flatten(
-    user: TaskPrincipal,
+    user: AgentPrincipal,
     State(state): State<AppState>,
     Path(id): Path<i64>,
 ) -> impl IntoResponse {
@@ -884,7 +885,7 @@ async fn task_flatten(
 /// `external_id`, which the path carries; a task the user deleted is declined
 /// rather than made again.
 async fn task_upsert(
-    user: TaskPrincipal,
+    user: AgentPrincipal,
     State(state): State<AppState>,
     Path(external_id): Path<String>,
     Json(mut req): Json<crate::tasks::NewTask>,
@@ -915,7 +916,7 @@ async fn task_upsert(
 }
 
 async fn task_delete_by_external(
-    user: TaskPrincipal,
+    user: AgentPrincipal,
     State(state): State<AppState>,
     Path(external_id): Path<String>,
 ) -> impl IntoResponse {
@@ -928,7 +929,7 @@ async fn task_delete_by_external(
 }
 
 async fn tasks_delete(
-    user: TaskPrincipal,
+    user: AgentPrincipal,
     State(state): State<AppState>,
     Path(id): Path<i64>,
 ) -> impl IntoResponse {
@@ -1047,7 +1048,7 @@ fn brief_message(node: &crate::tasks::TaskNode, context: &str, tz: &jiff::tz::Ti
 /// no history and nothing kept as a conversation. Any failure restores the task
 /// and its steps exactly as they were, so a caller can retry on the same id.
 async fn task_agent(
-    user: TaskPrincipal,
+    user: AgentPrincipal,
     State(state): State<AppState>,
     Path(id): Path<i64>,
     headers: HeaderMap,
@@ -1078,10 +1079,7 @@ async fn task_agent(
         Ok(p) => p,
         Err(busy) => return session_busy_response(busy, lang),
     };
-    let token_id = match user.via {
-        auth::Credential::Token(id) => Some(id),
-        auth::Credential::Session => None,
-    };
+    let token_id = user.via.token_id();
     let (opening, snap) = {
         let conn = state.db();
         let failed = |detail: String| {
@@ -1237,7 +1235,7 @@ fn valid_source_id(id: &str) -> bool {
 /// decision, so any failure before it leaves the source's previous facts
 /// exactly as they were.
 async fn agent_inbox(
-    user: TaskPrincipal,
+    user: AgentPrincipal,
     State(state): State<AppState>,
     headers: HeaderMap,
     body: axum::body::Bytes,
@@ -1311,10 +1309,7 @@ async fn agent_inbox(
         log_inbox_error(&state, user.id, &format!("{}: keeping the item failed: {e}", req.source_id));
         return brief_error(StatusCode::INTERNAL_SERVER_ERROR, "the item could not be read");
     }
-    let token_id = match user.via {
-        auth::Credential::Token(id) => Some(id),
-        auth::Credential::Session => None,
-    };
+    let token_id = user.via.token_id();
     let source_id = req.source_id.clone();
     let err_state = state.clone();
     let result = tokio::task::spawn_blocking(move || {
@@ -1428,6 +1423,8 @@ fn task_error(e: crate::tasks::UpdateError) -> axum::response::Response {
 #[derive(Deserialize)]
 struct NewTokenReq {
     name: String,
+    #[serde(default)]
+    scope: crate::tokens::Scope,
 }
 
 async fn tokens_list(user: CurrentUser, State(state): State<AppState>) -> impl IntoResponse {
@@ -1445,13 +1442,13 @@ async fn tokens_create(
 ) -> impl IntoResponse {
     use crate::tokens::CreateError as E;
     let conn = state.db();
-    match crate::tokens::create(&conn, user.id, &req.name) {
+    match crate::tokens::create(&conn, user.id, &req.name, req.scope) {
         Ok(made) => {
             let _ = crate::log::record(
                 &conn,
                 Some(user.id),
                 "token_created",
-                &format!("token {} {:?}", made.info.id, made.info.name),
+                &format!("token {} {:?} {}", made.info.id, made.info.name, made.info.scope.as_str()),
             );
             Json(made).into_response()
         }
@@ -3674,7 +3671,7 @@ fn calendar_body<T: serde::de::DeserializeOwned>(
     })
 }
 
-async fn calendar_list(user: TaskPrincipal, State(state): State<AppState>) -> impl IntoResponse {
+async fn calendar_list(user: AgentPrincipal, State(state): State<AppState>) -> impl IntoResponse {
     let conn = state.db();
     match crate::calendar::list(&conn, user.id) {
         Ok(entries) => Json(serde_json::json!({ "entries": entries })).into_response(),
@@ -3707,7 +3704,7 @@ async fn calendar_create(
 /// `external_id`, which the path carries; the reply is the entry, `201` when
 /// this call made it and `200` when it refreshed one.
 async fn calendar_upsert(
-    user: TaskPrincipal,
+    user: AgentPrincipal,
     State(state): State<AppState>,
     Path(external_id): Path<String>,
     body: axum::body::Bytes,
@@ -3732,7 +3729,7 @@ async fn calendar_upsert(
 }
 
 async fn calendar_delete_by_external(
-    user: TaskPrincipal,
+    user: AgentPrincipal,
     State(state): State<AppState>,
     Path(external_id): Path<String>,
 ) -> impl IntoResponse {

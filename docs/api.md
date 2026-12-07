@@ -27,6 +27,7 @@ Errors carry `{"error": …}`. `GET /healthz` answers `ok`.
 | Delivery | `GET /api/ws`, `GET /api/push/vapid_public_key`, `POST /api/push/subscribe`, `POST /api/push/unsubscribe`, `POST /api/notify/test`, `POST /api/actions` (a button's key alone, no session), `GET /api/outages` | [delivery.md](delivery.md) |
 | Voice | `POST/DELETE /api/voice/link`, `POST /api/voice/test`, `GET /api/voice/voices`, `GET /api/voice/preview`, `GET /api/call/ws` (a web call) | [voice.md](voice.md#server-side) |
 | Tokens | `GET/POST /api/tokens`, `DELETE /api/tokens/{id}` | [security.md](security.md#api-tokens) |
+| MCP | `POST /mcp` (`server/src/mcp.rs`) | [security.md](security.md#mcp) |
 | Share links | `/api/shares…` (owner), `/api/share/{token}…` (visitor) | [share-links.md](share-links.md) |
 | Security | `/api/security…` (`server/src/security.rs`) | [security.md](security.md#second-factors) |
 | Admin | `/api/admin/…` (`server/src/admin.rs`) | [security.md](security.md#admin-routes) |

@@ -102,10 +102,11 @@ impl Backoff {
 pub struct LoginLimiter {
     attempts: Mutex<HashMap<String, (u32, jiff::Timestamp)>>,
     max: u32,
+    window_secs: i64,
 }
 
-fn window_elapsed(now: jiff::Timestamp, start: jiff::Timestamp) -> bool {
-    (now.as_second() - start.as_second()) > WINDOW_MINS * 60
+fn window_elapsed(now: jiff::Timestamp, start: jiff::Timestamp, window_secs: i64) -> bool {
+    (now.as_second() - start.as_second()) > window_secs
 }
 
 /// Request usernames are unbounded, so keys are capped at the length a real
@@ -134,7 +135,11 @@ impl LoginLimiter {
     }
 
     pub fn with_limit(max: u32) -> Self {
-        Self { attempts: Mutex::new(HashMap::new()), max }
+        Self::per_window(max, WINDOW_MINS * 60)
+    }
+
+    pub fn per_window(max: u32, window_secs: i64) -> Self {
+        Self { attempts: Mutex::new(HashMap::new()), max, window_secs }
     }
 
     /// Admits an attempt and counts it in one lock acquisition; a separate
@@ -142,7 +147,7 @@ impl LoginLimiter {
     pub fn try_attempt(&self, username: &str, now: jiff::Timestamp) -> bool {
         let mut a = self.attempts.lock().unwrap();
         let entry = a.entry(limiter_key(username).to_string()).or_insert((0, now));
-        if window_elapsed(now, entry.1) {
+        if window_elapsed(now, entry.1, self.window_secs) {
             *entry = (0, now);
         }
         if entry.0 >= self.max {
@@ -162,7 +167,7 @@ impl LoginLimiter {
         self.attempts
             .lock()
             .unwrap()
-            .retain(|_, (_, start)| !window_elapsed(now, *start));
+            .retain(|_, (_, start)| !window_elapsed(now, *start, self.window_secs));
     }
 
     #[cfg(test)]
@@ -391,58 +396,84 @@ impl CurrentUser {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Credential {
     Session,
-    Token(i64),
+    Token { id: i64, scope: crate::tokens::Scope },
 }
 
-/// The caller on a task route: a session cookie or a per-user API token.
-/// This is the only extractor that reads `Authorization`, so a token cannot
-/// reach a route that still takes `CurrentUser`. A bearer header that does
-/// not resolve is a 401 even when a valid cookie rides along.
+impl Credential {
+    pub fn token_id(&self) -> Option<i64> {
+        match self {
+            Self::Token { id, .. } => Some(*id),
+            Self::Session => None,
+        }
+    }
+}
+
+/// The caller on a task route or at `/mcp`: a session cookie or a per-user API
+/// token. This is the only extractor that reads `Authorization`, so a token
+/// cannot reach a route that still takes `CurrentUser`. A bearer header that
+/// does not resolve is a 401 even when a valid cookie rides along. A `read`
+/// token is refused on a non-safe method; a write through any token counts as
+/// the user being around and is logged under `api` with the token's id.
 #[derive(Debug, Clone)]
-pub struct TaskPrincipal {
+pub struct AgentPrincipal {
     pub id: i64,
     pub username: String,
     pub via: Credential,
 }
 
-impl FromRequestParts<AppState> for TaskPrincipal {
-    type Rejection = StatusCode;
+impl AgentPrincipal {
+    /// The token in `Authorization`, if one is presented; `Err` when the header
+    /// is there but names no live token.
+    pub fn from_bearer(headers: &axum::http::HeaderMap, state: &AppState) -> Result<Option<Self>, StatusCode> {
+        let Some(value) = headers.get(axum::http::header::AUTHORIZATION) else { return Ok(None) };
+        let secret = value
+            .to_str()
+            .ok()
+            .and_then(|v| v.strip_prefix("Bearer "))
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or(StatusCode::UNAUTHORIZED)?;
+        let conn = state.db();
+        let resolved = crate::tokens::resolve(&conn, secret, jiff::Timestamp::now())
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        let r = resolved.ok_or(StatusCode::UNAUTHORIZED)?;
+        Ok(Some(Self { id: r.user_id, username: r.username, via: Credential::Token { id: r.token_id, scope: r.scope } }))
+    }
+}
 
-    async fn from_request_parts(parts: &mut Parts, state: &AppState) -> Result<Self, StatusCode> {
-        let header = parts
-            .headers
-            .get(axum::http::header::AUTHORIZATION)
-            .map(|v| v.to_str().map_err(|_| StatusCode::UNAUTHORIZED))
-            .transpose()?;
-        if let Some(value) = header {
-            let secret = value
-                .strip_prefix("Bearer ")
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .ok_or(StatusCode::UNAUTHORIZED)?;
-            let conn = state.db();
-            let resolved = crate::tokens::resolve(&conn, secret, jiff::Timestamp::now())
-                .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-            let Some(r) = resolved else {
-                return Err(StatusCode::UNAUTHORIZED);
-            };
-            if !parts.method.is_safe() {
-                let _ = crate::activity::touch_external(&conn, r.user_id, jiff::Timestamp::now());
+impl FromRequestParts<AppState> for AgentPrincipal {
+    type Rejection = axum::response::Response;
+
+    async fn from_request_parts(parts: &mut Parts, state: &AppState) -> Result<Self, Self::Rejection> {
+        use axum::response::IntoResponse;
+        if let Some(p) = Self::from_bearer(&parts.headers, state).map_err(IntoResponse::into_response)? {
+            if let (false, Credential::Token { id, scope }) = (parts.method.is_safe(), &p.via) {
+                if *scope == crate::tokens::Scope::Read {
+                    return Err((
+                        StatusCode::FORBIDDEN,
+                        axum::Json(serde_json::json!({ "error": "token is read-only" })),
+                    )
+                        .into_response());
+                }
+                let conn = state.db();
+                let _ = crate::activity::touch_external(&conn, p.id, jiff::Timestamp::now());
+                let _ = crate::log::record(
+                    &conn,
+                    Some(p.id),
+                    "api",
+                    &format!("token={id} {} {}", parts.method, parts.uri.path()),
+                );
             }
-            return Ok(TaskPrincipal {
-                id: r.user_id,
-                username: r.username,
-                via: Credential::Token(r.token_id),
-            });
+            return Ok(p);
         }
-        let user = CurrentUser::from_request_parts(parts, state).await?;
-        Ok(TaskPrincipal { id: user.id, username: user.username, via: Credential::Session })
+        let user = CurrentUser::from_request_parts(parts, state).await.map_err(IntoResponse::into_response)?;
+        Ok(AgentPrincipal { id: user.id, username: user.username, via: Credential::Session })
     }
 }
 
 /// The visitor on a share route. This is the only extractor that reads a
 /// share token, which arrives as the route's `{token}` segment, so a token can
-/// never authenticate a route that takes `CurrentUser` or `TaskPrincipal`.
+/// never authenticate a route that takes `CurrentUser` or `AgentPrincipal`.
 /// A missing, expired or disabled-owner link is a 404: to a visitor there is
 /// simply nothing there. Misses count against the address's share limiter.
 #[derive(Debug, Clone)]

@@ -73,7 +73,7 @@ fn bearer(token: &str) -> (&'static str, String) {
 
 fn token_for(state: &AppState, user_id: i64) -> String {
     let conn = state.db.lock().unwrap();
-    tokens::create(&conn, user_id, "importer").unwrap().token
+    tokens::create(&conn, user_id, "importer", tokens::Scope::Write).unwrap().token
 }
 
 async fn post_inbox(

@@ -525,6 +525,7 @@ const MIGRATIONS: &[&str] = &[
     BRIEFS,
     // v76: rows refill from the fact files at every start.
     "ALTER TABLE memory_index ADD COLUMN created TEXT NOT NULL DEFAULT '';",
+    "ALTER TABLE api_tokens ADD COLUMN scope TEXT NOT NULL DEFAULT 'write' CHECK (scope IN ('read','write'));",
 ];
 
 /// v75: one morning brief per user and local date; a brief whose writing
@@ -882,6 +883,29 @@ mod tests {
         assert_eq!(origin, "await_reply");
         conn.execute("INSERT INTO events (plan_id, kind, wall_time, origin) VALUES (1, 'trigger', '11:00', 'chores')", []).unwrap();
         conn.execute("INSERT INTO memory_rounds (user_id, after) VALUES (1, 'm1')", []).unwrap();
+    }
+
+    #[test]
+    fn v77_gives_existing_tokens_write_and_takes_only_read_or_write() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch("PRAGMA foreign_keys=ON;").unwrap();
+        apply_migrations(&conn, BASELINE, &MIGRATIONS[..76 - BASELINE_VERSION]).unwrap();
+        conn.execute_batch(
+            "INSERT INTO users (username, pass_hash, role) VALUES ('aitest','h','member');
+             INSERT INTO api_tokens (user_id, name, token_hash, created_at) VALUES (1, 'old', 'h1', 'x');",
+        )
+        .unwrap();
+        apply_migrations(&conn, BASELINE, MIGRATIONS).unwrap();
+        let scope: String = conn.query_row("SELECT scope FROM api_tokens", [], |r| r.get(0)).unwrap();
+        assert_eq!(scope, "write");
+        let add = |scope: &str| {
+            conn.execute(
+                "INSERT INTO api_tokens (user_id, name, scope, token_hash, created_at) VALUES (1, 'n', ?1, ?2, 'x')",
+                [scope, &format!("h-{scope}")],
+            )
+        };
+        add("read").unwrap();
+        assert!(add("admin").is_err());
     }
 
     #[test]
