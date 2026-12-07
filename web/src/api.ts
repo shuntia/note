@@ -65,6 +65,7 @@ import type {
   LlmKey,
   Token,
   TokenCreated,
+  TokenScope,
   TotpEnrolment,
   TraceDetail,
   TriggerLogEntry,
@@ -353,8 +354,8 @@ export const api = {
     request<LlmKey>('/api/settings/llm-key', { method: 'PUT', body: JSON.stringify({ kind, key, model, base_url }) }),
   removeLlmKey: () => request<void>('/api/settings/llm-key', { method: 'DELETE' }),
   tokens: () => keep<Token[]>('/api/tokens'),
-  createToken: (name: string) =>
-    request<TokenCreated>('/api/tokens', { method: 'POST', body: JSON.stringify({ name }) }),
+  createToken: (name: string, scope: TokenScope) =>
+    request<TokenCreated>('/api/tokens', { method: 'POST', body: JSON.stringify({ name, scope }) }),
   revokeToken: (id: number) => request<void>(`/api/tokens/${id}`, { method: 'DELETE' }),
   conversations: () => keep<Conversation[]>('/api/conversations'),
   triggerLog: () => keep<{ events: TriggerLogEntry[] }>('/api/triggers').then((r) => r.events),

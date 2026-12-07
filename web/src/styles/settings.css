@@ -113,9 +113,14 @@
 .set-prompt { resize: vertical; font-size: 0.8rem; line-height: 1.6; }
 .set-acts { display: flex; align-items: center; gap: 0.875rem; flex-wrap: wrap; }
 .btn-haze.small { padding: 0.5625rem 1.125rem; font-size: 0.9375rem; }
-.set-token-form { display: flex; align-items: center; gap: 0.625rem; width: 100%; }
+.set-token-form { display: flex; flex-wrap: wrap; align-items: center; gap: 0.625rem; width: 100%; }
 .set-token-form input { flex: 1; min-width: 0; }
-.set-token-fresh { display: flex; flex-direction: column; gap: 0.25rem; width: 100%; }
+.set-token-fresh { display: flex; flex-direction: column; gap: 0.5rem; width: 100%; }
+.set-token-fresh .seg { align-self: flex-start; max-width: 100%; overflow-x: auto; }
+.set-token-setup { margin: 0; }
+.set-token-setup pre { padding-right: 4.5rem; }
+.set-token-setup pre code { white-space: pre-wrap; word-break: break-all; }
+.set-token-scope[data-scope="write"] { color: var(--ink); }
 .set-token-secret { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.85rem; word-break: break-all; user-select: all; color: var(--ink); }
 .set-token-row { width: 100%; min-height: 3rem; }
 .set-key-form { display: flex; flex-direction: column; align-items: stretch; gap: 0.625rem; width: 100%; }

@@ -152,9 +152,12 @@ export type KeyKind = 'openrouter' | 'openai'
 // `base_url` is an OpenAI-compatible key's endpoint.
 export type LlmKey = { kind: KeyKind; model: string; server_default: boolean; key_hint: string; base_url: string | null }
 
+export type TokenScope = 'read' | 'write'
+
 export type Token = {
   id: number
   name: string
+  scope: TokenScope
   created_at: string
   last_used_at: string | null
 }
