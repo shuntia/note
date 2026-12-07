@@ -152,6 +152,7 @@ const fn profile(kind: SessionKind) -> SessionProfile {
             ..base
         },
         SessionKind::Call => SessionProfile { prompt: "voice", japanese: None, ..base },
+        SessionKind::Mcp => SessionProfile { background: false, ..base },
         SessionKind::Brief => {
             SessionProfile { then: Some("brief"), max_turns: BRIEF_MAX_TURNS, max_turns_reply: true, ..base }
         }

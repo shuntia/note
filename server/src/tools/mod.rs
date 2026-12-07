@@ -46,6 +46,8 @@ pub enum SessionKind {
     Brief,
     /// A live phone call: every tool runs as a background job.
     Call,
+    /// An outside agent at `/mcp`, holding one of the user's API tokens.
+    Mcp,
 }
 
 pub const SHARE_MAX_TURNS: usize = 8;
@@ -366,6 +368,8 @@ const CALENDAR_WRITE: &[&str] = &["calendar_save", "calendar_remove"];
 const MEMORY_READ: &[&str] = &["memory_find"];
 const MEMORY_WRITE: &[&str] = &["memory_save"];
 const MEMORY_REMOVE: &[&str] = &["memory_remove"];
+/// The context a session starts from, for an outside agent that has no prompt of Note's.
+const CONTEXT_READ: &[&str] = &["context_read"];
 const DAY_READ: &[&str] = &["day_find"];
 const DAY_WRITE: &[&str] = &["day_save", "day_remove"];
 const WAKE_READ: &[&str] = &["wake_find"];
@@ -411,6 +415,7 @@ const DOMAINS: &[&[&str]] = &[
     MEMORY_READ,
     MEMORY_WRITE,
     MEMORY_REMOVE,
+    CONTEXT_READ,
     NOTE_WRITE,
     CONTEXT,
     TIMEZONE,
@@ -552,6 +557,22 @@ const CALL: &[&str] = registry_of![
     SEARCH,
     CALL_ONLY,
 ];
+const MCP: &[&str] = registry_of![
+    TASK_READ,
+    TASK_WRITE,
+    TASK_REMOVE,
+    GOALS_READ,
+    GOALS_WRITE,
+    CALENDAR_READ,
+    CALENDAR_WRITE,
+    DAY_READ,
+    DAY_WRITE,
+    MEMORY_READ,
+    MEMORY_WRITE,
+    MEMORY_REMOVE,
+    CONTEXT_READ,
+    BATCH,
+];
 
 /// A tool whose success is the session's whole job: `run_session` returns on
 /// it instead of spending another model round on a closing sentence.
@@ -577,6 +598,7 @@ pub fn registry(kind: SessionKind) -> &'static [&'static str] {
         SessionKind::Share => SHARE,
         SessionKind::Brief => MORNING,
         SessionKind::Call => CALL,
+        SessionKind::Mcp => MCP,
     }
 }
 
@@ -805,6 +827,9 @@ const TOOLS: &[ToolSpec] = tools![
         "Write long-term memories; with id only the fields given change.",
     "memory_remove": shapes::memory_remove => run!(raw memory_ops::remove), writes = true;
         "Archive memories no longer true.",
+    "context_read": schema::<context_ops::ReadArgs> => run!(&context_ops::read), reads = true;
+        "The user's situation as Note sees it: clock and zone, Now, today's list, the standing \
+         document, strategy and working notes. Read it first.",
     "note_save": shapes::note_save => run!(raw memory_ops::note_save), writes = true;
         "A working note: one line every session reads and the user never sees.",
     "note_remove": shapes::note_remove => run!(raw memory_ops::note_remove), writes = true;
@@ -997,7 +1022,7 @@ pub fn schemas(kind: SessionKind) -> &'static [serde_json::Value] {
 /// The schemas a session of `kind` sends its provider, built once per kind;
 /// without `search` the network tools are left out.
 pub fn offered_schemas(kind: SessionKind, search: bool) -> &'static [serde_json::Value] {
-    const KIND_COUNT: usize = SessionKind::Call as usize + 1;
+    const KIND_COUNT: usize = SessionKind::Mcp as usize + 1;
     static BUILT: [[OnceLock<Vec<serde_json::Value>>; 2]; KIND_COUNT] =
         [const { [const { OnceLock::new() }; 2] }; KIND_COUNT];
     BUILT[kind as usize][usize::from(search)].get_or_init(|| {
@@ -1296,7 +1321,7 @@ mod tests {
         }
     }
 
-    const KINDS: [SessionKind; 9] = [
+    const KINDS: [SessionKind; 10] = [
         SessionKind::Nightly,
         SessionKind::Talk,
         SessionKind::Import,
@@ -1306,6 +1331,7 @@ mod tests {
         SessionKind::Trigger,
         SessionKind::Share,
         SessionKind::Call,
+        SessionKind::Mcp,
     ];
 
     /// The membership a kind offers is a union of whole domains, and the order
@@ -1473,7 +1499,7 @@ mod tests {
                 kind,
                 SessionKind::Import | SessionKind::Inbox | SessionKind::Summarize | SessionKind::Review
             );
-            let apart = matches!(kind, SessionKind::Call | SessionKind::Share);
+            let apart = matches!(kind, SessionKind::Call | SessionKind::Share | SessionKind::Mcp);
             assert_eq!(offered, !single && !apart, "{kind:?}");
             assert_eq!(is_terminal(kind, "call_user"), kind == SessionKind::Trigger, "{kind:?}");
         }
@@ -1616,6 +1642,7 @@ mod tests {
             SessionKind::Share,
             SessionKind::Brief,
             SessionKind::Call,
+            SessionKind::Mcp,
         ] {
             let schemas = schemas(kind);
             assert_eq!(schemas.len(), registry(kind).len());
@@ -1772,6 +1799,33 @@ mod tests {
                 assert!(!schemas(kind).iter().any(|x| x["name"] == *old));
             }
         }
+    }
+
+    #[test]
+    fn an_outside_agent_gets_the_planner_without_reaching_the_user_or_notes_prompt() {
+        let mcp = registry(SessionKind::Mcp);
+        for name in ["wake_save", "call_user", "say", "note_save", "context_edit", "timezone_set", "web_search", "task_brief"] {
+            assert!(!mcp.contains(&name), "{name}");
+        }
+        for name in ["task_save", "day_save", "memory_save", "context_read", "batch"] {
+            assert!(mcp.contains(&name), "{name}");
+        }
+        for kind in KINDS {
+            assert_eq!(registry(kind).contains(&"context_read"), kind == SessionKind::Mcp, "{kind:?}");
+        }
+        assert!(reads("context_read") && !writes("context_read"));
+    }
+
+    #[test]
+    fn context_read_returns_the_assembled_context() {
+        let (conn, tmp) = testkit::env("Asia/Tokyo");
+        let out = dispatch(&conn, &ctx(&tmp), SessionKind::Mcp, "context_read", "{}").unwrap();
+        let text = out["context"].as_str().unwrap();
+        assert!(text.contains("Asia/Tokyo") && text.contains("# Recent activity"), "{text}");
+        let e = dispatch(&conn, &ctx(&tmp), SessionKind::Talk, "context_read", "{}").unwrap_err();
+        assert_eq!(e.kind, "unknown_tool");
+        let e = dispatch(&conn, &ctx(&tmp), SessionKind::Mcp, "context_read", r#"{"x":1}"#).unwrap_err();
+        assert_eq!(e.kind, "invalid_args");
     }
 
     const TALK_SCHEMA_BUDGET: usize = 15_000;

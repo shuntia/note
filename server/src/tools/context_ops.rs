@@ -42,6 +42,20 @@ pub fn edit(
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+pub struct ReadArgs {}
+
+/// The context a Talk session starts from, as `{context}`.
+pub fn read(conn: &Connection, ctx: &ToolCtx, _: &ReadArgs) -> Result<serde_json::Value, ToolError> {
+    let ucfg = crate::config::UserConfig::load(ctx.config_dir, ctx.username)
+        .map_err(|e| ToolError::internal(e.to_string()))?;
+    let sources = crate::context::Sources::load(ctx.config_dir, ctx.username, ucfg);
+    let text = crate::context::assemble_from(conn, &sources, ctx.data_dir, ctx.user_id, ctx.username, jiff::Timestamp::now())
+        .map_err(|e| ToolError::internal(e.to_string()))?;
+    Ok(serde_json::json!({ "context": text }))
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct NightlyNotesArgs {
     /// The whole brief: plain lines, no markdown headers.
     pub text: String,

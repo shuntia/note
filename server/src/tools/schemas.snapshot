@@ -34,6 +34,7 @@ tool	{"description":"Say nothing and end the trigger session: right when the use
 tool	{"description":"Pass on a message from the visitor to the owner, only when they ask you to tell, remind or pass something along. It ends the turn, and the visitor is told it was passed on.","input_schema":{"additionalProperties":false,"properties":{"text":{"description":"What to pass on, in the visitor's words.","type":"string"}},"required":["text"],"type":"object"},"name":"share_note"}
 tool	{"description":"Stops a running job. A job whose change already landed is reported done instead.","input_schema":{"additionalProperties":false,"properties":{"job":{"type":"integer"}},"required":["job"],"type":"object"},"name":"cancel_job"}
 tool	{"description":"Ends the call once what you are saying has played. Only after a goodbye, when the user is done or asks to end the call; never just because a request was handled.","input_schema":{"additionalProperties":false,"type":"object"},"name":"hang_up"}
+tool	{"description":"The user's situation as Note sees it: clock and zone, Now, today's list, the standing document, strategy and working notes. Read it first.","input_schema":{"additionalProperties":false,"type":"object"},"name":"context_read"}
 Nightly	task_find,task_save,task_remove,goal_find,goal_save,goal_remove,calendar_find,calendar_save,calendar_remove,day_find,day_save,day_remove,wake_find,wake_save,wake_remove,memory_find,memory_save,memory_remove,note_save,note_remove,context_edit,call_user,nightly_notes_write,web_search,batch
 Nightly without search	task_find,task_save,task_remove,goal_find,goal_save,goal_remove,calendar_find,calendar_save,calendar_remove,day_find,day_save,day_remove,wake_find,wake_save,wake_remove,memory_find,memory_save,memory_remove,note_save,note_remove,context_edit,call_user,nightly_notes_write,batch
 Talk	task_find,task_save,task_remove,goal_find,goal_save,goal_remove,calendar_find,calendar_save,calendar_remove,day_find,day_save,day_remove,wake_find,wake_save,wake_remove,memory_find,memory_save,memory_remove,note_save,note_remove,context_edit,timezone_set,call_user,web_search,batch
@@ -52,6 +53,8 @@ Share	task_find,goal_find,calendar_find,day_find,share_note
 Share without search	task_find,goal_find,calendar_find,day_find,share_note
 Call	task_find,task_save,task_remove,goal_find,goal_save,goal_remove,calendar_find,calendar_save,calendar_remove,day_find,day_save,day_remove,wake_find,wake_save,wake_remove,memory_find,memory_save,memory_remove,note_save,note_remove,timezone_set,web_search,cancel_job,hang_up
 Call without search	task_find,task_save,task_remove,goal_find,goal_save,goal_remove,calendar_find,calendar_save,calendar_remove,day_find,day_save,day_remove,wake_find,wake_save,wake_remove,memory_find,memory_save,memory_remove,note_save,note_remove,timezone_set,cancel_job,hang_up
+Mcp	task_find,task_save,task_remove,goal_find,goal_save,goal_remove,calendar_find,calendar_save,calendar_remove,day_find,day_save,day_remove,memory_find,memory_save,memory_remove,context_read,batch
+Mcp without search	task_find,task_save,task_remove,goal_find,goal_save,goal_remove,calendar_find,calendar_save,calendar_remove,day_find,day_save,day_remove,memory_find,memory_save,memory_remove,context_read,batch
 Share 0000	
 Share 0001	task_find
 Share 0010	calendar_find,day_find
