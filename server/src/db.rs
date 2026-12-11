@@ -529,7 +529,7 @@ const MIGRATIONS: &[&str] = &[
     SEGMENTS,
 ];
 
-/// v79: a session's time is a log of segments, one per task the pointer rests
+/// v78: a session's time is a log of segments, one per task the pointer rests
 /// on; offsets are milliseconds into the session's own clock, pauses excluded.
 /// A segment closed by Done keeps what it changed, so Undo can put it back.
 const SEGMENTS: &str = "
