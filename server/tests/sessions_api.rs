@@ -454,3 +454,99 @@ async fn a_session_that_reaches_its_plan_says_times_up_once() {
     assert_eq!(seen[0].1.body, "Time's up.");
     assert_eq!(seen[0].1.conversation_id, session["conversation_id"].as_i64());
 }
+
+/// Winds the running session's start back, so its clock has run `minutes`.
+fn age_session(w: &World, minutes: i64) {
+    let then = jiff::Timestamp::now() - jiff::Span::new().minutes(minutes);
+    let conn = w.state.db.lock().unwrap();
+    conn.execute("UPDATE work_sessions SET started_at = ?1 WHERE ended_at IS NULL", [then.to_string()]).unwrap();
+}
+
+fn state_of(w: &World, id: i64) -> (String, Option<i64>) {
+    let conn = w.state.db.lock().unwrap();
+    conn.query_row("SELECT state, actual_min FROM tasks WHERE id = ?1", [id], |r| Ok((r.get(0)?, r.get(1)?)))
+        .unwrap()
+}
+
+#[tokio::test]
+async fn done_moves_the_pointer_on_one_clock_and_undo_takes_it_back() {
+    let w = world(Vec::new()).await;
+    let (_, essay) = post(&w, "/api/tasks", r#"{"title":"essay","children":[{"title":"outline"},{"title":"draft"}]}"#).await;
+    let root = essay["id"].as_i64().unwrap();
+    let outline = essay["children"][0]["id"].as_i64().unwrap();
+    let draft = essay["children"][1]["id"].as_i64().unwrap();
+    let (status, laundry) = post(&w, "/api/tasks", r#"{"title":"laundry","is_now":true}"#).await;
+    assert_eq!(status, StatusCode::OK, "{laundry}");
+    let laundry = laundry["id"].as_i64().unwrap();
+
+    let session = start(&w, &format!(r#"{{"title":"essay","task_id":{root}}}"#)).await;
+    let id = session["id"].as_i64().unwrap();
+    assert_eq!(session["segments"].as_array().unwrap().len(), 1);
+    assert_eq!(session["task_from_ms"], 0);
+    assert_eq!(session["undoable"], false);
+    age_session(&w, 10);
+
+    let (status, moved) = post(&w, &format!("/api/sessions/{id}/done"), "").await;
+    assert_eq!(status, StatusCode::OK, "{moved}");
+    assert_eq!(moved["leaf_id"], draft, "the next leaf starts");
+    assert_eq!(moved["started_at"], get(&w, "/api/sessions/open").await.1["started_at"]);
+    assert_eq!(moved["id"], id, "the same clock runs on");
+    let log = moved["segments"].as_array().unwrap().clone();
+    assert_eq!(log.len(), 2);
+    assert_eq!((log[0]["leaf_id"].as_i64(), log[0]["outcome"].as_str()), (Some(outline), Some("done")));
+    assert_eq!(log[1]["from_ms"], log[0]["to_ms"]);
+    assert!(moved["task_from_ms"].as_i64().unwrap() >= 10 * 60_000);
+    assert_eq!(moved["undoable"], true);
+    assert_eq!(state_of(&w, outline), ("done".to_string(), Some(10)));
+
+    let (status, back) = post(&w, &format!("/api/sessions/{id}/undo"), "").await;
+    assert_eq!(status, StatusCode::OK, "{back}");
+    assert_eq!(back["leaf_id"], outline);
+    assert_eq!(back["task_from_ms"], 0, "the two segments are one again");
+    let log = back["segments"].as_array().unwrap();
+    assert_eq!(log.len(), 1);
+    assert_eq!(log[0]["to_ms"], serde_json::Value::Null);
+    assert_eq!(back["undoable"], false);
+    assert_eq!(state_of(&w, outline), ("open".to_string(), Some(0)));
+    let (status, _) = post(&w, &format!("/api/sessions/{id}/undo"), "").await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "one Done, one Undo");
+
+    post(&w, &format!("/api/sessions/{id}/done"), "").await;
+    let (_, next) = post(&w, &format!("/api/sessions/{id}/done"), "").await;
+    assert_eq!(next["task_id"], laundry, "a finished tree hands over to the next candidate");
+    assert_eq!(next["title"], "laundry");
+    let (_, idle) = post(&w, &format!("/api/sessions/{id}/done"), "").await;
+    assert_eq!((idle["task_id"].clone(), idle["title"].clone()), (serde_json::Value::Null, "Work time".into()));
+    assert_eq!(idle["segments"].as_array().unwrap().len(), 4);
+
+    post(&w, &format!("/api/sessions/{id}/end"), r#"{"outcome":"stopped"}"#).await;
+    assert_eq!(get(&w, "/api/sessions/today").await.1["rounds"], 3, "each finished task is a bead");
+}
+
+#[tokio::test]
+async fn pointing_moves_the_task_without_touching_the_clock_and_ends_the_undo() {
+    let w = world(Vec::new()).await;
+    let (_, a) = post(&w, "/api/tasks", r#"{"title":"read"}"#).await;
+    let (_, b) = post(&w, "/api/tasks", r#"{"title":"write"}"#).await;
+    let (_, c) = post(&w, "/api/tasks", r#"{"title":"revise"}"#).await;
+    let (a, b, c) = (a["id"].as_i64().unwrap(), b["id"].as_i64().unwrap(), c["id"].as_i64().unwrap());
+    let session = start(&w, &format!(r#"{{"title":"read","task_id":{a},"planned_min":30}}"#)).await;
+    let id = session["id"].as_i64().unwrap();
+    age_session(&w, 5);
+    let clock = get(&w, "/api/sessions/open").await.1["started_at"].clone();
+    let (_, done) = post(&w, &format!("/api/sessions/{id}/done"), "").await;
+    assert_eq!(done["undoable"], true);
+    assert_eq!(done["task_id"], b);
+
+    let (status, pointed) =
+        post(&w, &format!("/api/sessions/{id}/point"), &format!(r#"{{"title":"revise","task_id":{c},"planned_min":20}}"#)).await;
+    assert_eq!(status, StatusCode::OK, "{pointed}");
+    assert_eq!((pointed["task_id"].as_i64(), pointed["planned_min"].as_i64()), (Some(c), Some(20)));
+    assert_eq!(pointed["segments"][1]["outcome"], "moved");
+    assert_eq!(pointed["started_at"], clock);
+    assert_eq!(pointed["undoable"], false, "a move after Done ends its undo");
+    let (status, _) = post(&w, &format!("/api/sessions/{id}/point"), r#"{"title":"x","task_id":99999}"#).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    let (status, _) = post(&w, &format!("/api/sessions/{}/point", id + 9), r#"{"title":"x"}"#).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}

@@ -1367,6 +1367,20 @@ button, [role='button'], a { touch-action: manipulation; }
 .strip-dots i.ring.now { background: none; border-color: var(--sun); }
 .pause-glyph { position: absolute; left: 50%; top: 71.875%; width: calc(20 * var(--u)); height: calc(20 * var(--u)); margin-left: calc(-10 * var(--u)); fill: var(--quiet); opacity: 0; pointer-events: none; transition: opacity 300ms ease; }
 .pause-glyph.on { opacity: 1; }
+.slot .total { margin-top: calc(2 * var(--u)); display: inline-flex; justify-content: center; }
+.circle-face.picking .strip-dots { opacity: 1; }
+.circle-face.picking .slot-gap { height: 0 !important; }
+/* a vertical pull: the words follow the finger and the way it is heading names itself */
+.pull-cue { position: absolute; left: 50%; display: flex; align-items: center; gap: calc(6 * var(--u)); transform: translateX(-50%) scale(0.92); font-size: calc(13 * var(--u)); font-weight: 600; letter-spacing: 0.02em; color: var(--faint); opacity: 0; pointer-events: none; transition: color 160ms ease, transform 160ms ease; }
+.pull-cue svg { width: calc(18 * var(--u)); height: calc(18 * var(--u)); }
+.pull-cue.done { top: 17%; }
+.pull-cue.done svg { fill: none; stroke: currentColor; stroke-width: 2.4; stroke-linecap: round; stroke-linejoin: round; }
+.pull-cue.stop { bottom: 17%; }
+.pull-cue.stop svg { fill: currentColor; }
+.circle-face[data-pull='done'] .pull-cue.done, .circle-face[data-pull='stop'] .pull-cue.stop { opacity: var(--pull, 0); }
+.circle-face[data-armed='true'] .pull-cue { transform: translateX(-50%) scale(1); }
+.circle-face[data-armed='true'] .pull-cue.done { color: var(--arc-sage); }
+.circle-face[data-armed='true'] .pull-cue.stop { color: var(--rose); }
 .face-hint.inline { position: static; transform: none; margin-top: calc(10 * var(--u)); }
 /* a break takes the words off the face and the round brings them back; colour, not
    opacity, so the scroll morph's own fades are left alone */

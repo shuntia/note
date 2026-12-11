@@ -114,6 +114,7 @@ const STRINGS = {
     widgetResume: 'Resume',
     widgetSkipBreak: 'Back to it',
     widgetStop: 'Stop',
+    widgetDone: 'Done',
     widgetPaused: 'Paused',
     widgetUntil: 'until {t}',
     widgetRound: 'round {n}',
@@ -159,6 +160,7 @@ const STRINGS = {
     widgetResume: '再開',
     widgetSkipBreak: '休憩を終える',
     widgetStop: '終了',
+    widgetDone: '完了',
     widgetPaused: '一時停止中',
     widgetUntil: '{t}まで',
     widgetRound: '{n}周目',
@@ -463,6 +465,7 @@ function createWindow(startHidden) {
   }
   win.on('show', tellShown)
   win.on('hide', tellShown)
+  for (const change of ['show', 'hide', 'minimize', 'restore']) win.on(change, fitWidget)
   win.on('hide', installWhenHidden)
 
   const { webContents } = win
@@ -766,6 +769,7 @@ const WIDGET_CORNERS = ['bottom-right', 'bottom-left', 'top-right', 'top-left']
 let widgetAt = null
 let widgetWide = false
 let widgetSide = 'left'
+let widgetGrab = null
 
 function widgetCorner() {
   const corner = readState().widgetCorner
@@ -827,7 +831,7 @@ function turnWidget() {
 }
 
 function widgetWords() {
-  const keys = ['widgetPause', 'widgetResume', 'widgetSkipBreak', 'widgetStop', 'widgetPaused', 'widgetUntil', 'widgetRound', 'widgetTotal']
+  const keys = ['widgetPause', 'widgetResume', 'widgetSkipBreak', 'widgetStop', 'widgetDone', 'widgetPaused', 'widgetUntil', 'widgetRound', 'widgetTotal']
   return { lang, ...Object.fromEntries(keys.map((k) => [k, s(k)])) }
 }
 
@@ -863,21 +867,34 @@ function openWidget() {
   widgetWin.setAlwaysOnTop(true, 'screen-saver')
   widgetWin.setVisibleOnAllWorkspaces(true)
   shapeWidget()
-  widgetWin.on('closed', () => {
-    widgetWin = null
+  const own = widgetWin
+  own.on('closed', () => {
+    if (widgetWin === own) widgetWin = null
   })
-  widgetWin.webContents.on('will-navigate', (event) => event.preventDefault())
-  widgetWin.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
-  widgetWin.webContents.on('did-finish-load', () => {
-    widgetWin?.webContents.send('widget:words', widgetWords())
-    widgetWin?.webContents.send('widget:clock', widgetClock)
+  own.webContents.on('will-navigate', (event) => event.preventDefault())
+  own.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
+  own.webContents.on('did-finish-load', () => {
+    own.webContents.send('widget:words', widgetWords())
+    own.webContents.send('widget:clock', widgetClock)
   })
-  widgetWin.once('ready-to-show', () => widgetWin?.showInactive())
-  widgetWin.loadFile(path.join(__dirname, 'widget.html'), { hash: widgetSide }).catch(() => {})
+  own.once('ready-to-show', () => {
+    if (!own.isDestroyed()) own.showInactive()
+  })
+  own.loadFile(path.join(__dirname, 'widget.html'), { hash: widgetSide }).catch(() => {})
 }
 
 function closeWidget() {
-  if (widgetWin && !widgetWin.isDestroyed()) widgetWin.close()
+  const closing = widgetWin
+  widgetWin = null
+  widgetGrab = null
+  if (closing && !closing.isDestroyed()) closing.close()
+}
+
+// The widget stands in for the main window while a session runs and the window is minimized or hidden.
+function fitWidget() {
+  const away = !win || win.isDestroyed() || !win.isVisible() || win.isMinimized()
+  if (widgetClock && away) openWidget()
+  else closeWidget()
 }
 
 function openSetup() {
@@ -1026,18 +1043,12 @@ ipcMain.on('desktop:inCall', (event, on) => {
   if (fromApp(event)) holdCall(on === true)
 })
 
-ipcMain.on('desktop:widget', (event) => {
-  if (!fromApp(event)) return
-  if (widgetWin) closeWidget()
-  else if (widgetClock) openWidget()
-})
-
 // The clock is plain numbers and flags; null means the session ended, which closes the widget.
 ipcMain.on('desktop:widgetClock', (event, clock) => {
   if (!fromApp(event)) return
   widgetClock = clock && typeof clock === 'object' ? clock : null
-  if (!widgetClock) closeWidget()
-  else widgetWin?.webContents.send('widget:clock', widgetClock)
+  widgetWin?.webContents.send('widget:clock', widgetClock)
+  fitWidget()
 })
 
 const fromWidget = (event) => Boolean(widgetWin) && event.sender === widgetWin.webContents
@@ -1049,7 +1060,6 @@ ipcMain.on('widget:wide', (event, wide) => {
 })
 
 // The page drags the disc itself, since a drag region would swallow its click and hover.
-let widgetGrab = null
 ipcMain.on('widget:drag', (event, phase, x, y) => {
   if (!fromWidget(event) || !Number.isFinite(x) || !Number.isFinite(y)) return
   if (phase === 'start') widgetGrab = { x, y, at: widgetAt }
@@ -1063,7 +1073,7 @@ ipcMain.on('widget:drag', (event, phase, x, y) => {
   }
 })
 
-const WIDGET_ACTIONS = ['pause', 'resume', 'skipBreak', 'stop']
+const WIDGET_ACTIONS = ['pause', 'resume', 'skipBreak', 'stop', 'done']
 ipcMain.on('widget:act', (event, action) => {
   if (fromWidget(event) && WIDGET_ACTIONS.includes(action)) win?.webContents.send('desktop:widgetAction', action)
 })

@@ -526,7 +526,33 @@ const MIGRATIONS: &[&str] = &[
     // v76: rows refill from the fact files at every start.
     "ALTER TABLE memory_index ADD COLUMN created TEXT NOT NULL DEFAULT '';",
     "ALTER TABLE api_tokens ADD COLUMN scope TEXT NOT NULL DEFAULT 'write' CHECK (scope IN ('read','write'));",
+    SEGMENTS,
 ];
+
+/// v79: a session's time is a log of segments, one per task the pointer rests
+/// on; offsets are milliseconds into the session's own clock, pauses excluded.
+/// A segment closed by Done keeps what it changed, so Undo can put it back.
+const SEGMENTS: &str = "
+    CREATE TABLE work_segments (
+        id INTEGER PRIMARY KEY,
+        session_id INTEGER NOT NULL REFERENCES work_sessions(id) ON DELETE CASCADE,
+        task_id INTEGER REFERENCES tasks(id) ON DELETE SET NULL,
+        leaf_id INTEGER REFERENCES tasks(id) ON DELETE SET NULL,
+        event_id INTEGER REFERENCES events(id) ON DELETE SET NULL,
+        title TEXT NOT NULL,
+        planned_min INTEGER,
+        from_ms INTEGER NOT NULL,
+        to_ms INTEGER,
+        outcome TEXT CHECK (outcome IS NULL OR outcome IN ('done','moved','ended')),
+        prior_state TEXT,
+        prior_event_status TEXT,
+        booked_min INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE INDEX idx_work_segments_session ON work_segments(session_id, id);
+    INSERT INTO work_segments (session_id, task_id, leaf_id, event_id, title, planned_min, from_ms)
+        SELECT id, task_id, leaf_id, event_id, title, planned_min, leaf_from_ms
+        FROM work_sessions WHERE ended_at IS NULL;
+";
 
 /// v75: one morning brief per user and local date; a brief whose writing
 /// failed keeps its row with no content, so the day is not tried again.

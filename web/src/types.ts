@@ -686,6 +686,24 @@ export type WorkSession = {
   notes: string
   // The session thread; break reports and Note's own check-ins are in it.
   conversation_id: number | null
+  // How far into the session's clock (pauses excluded) the current task began.
+  task_from_ms: number
+  // Every task the session has rested on, oldest first; the last is open.
+  segments: WorkSegment[]
+  // Whether the last Done can still be taken back.
+  undoable: boolean
+}
+
+// A stretch of the session's clock on one task; offsets in ms, pauses excluded.
+export type WorkSegment = {
+  id: number
+  task_id: number | null
+  leaf_id: number | null
+  title: string
+  planned_min: number | null
+  from_ms: number
+  to_ms: number | null
+  outcome: 'done' | 'moved' | 'ended' | null
 }
 
 // What a session is opened with; the mode and the pomodoro lengths are the

@@ -50,10 +50,130 @@ pub struct Session {
     /// their count; absent when the leaf is `task_id` itself.
     pub leaf_index: Option<i64>,
     pub leaf_count: Option<i64>,
-    /// How far into the session the current leaf began; what came before is
-    /// already booked to the leaves before it.
-    #[serde(skip)]
+    /// How far into the session's clock the current segment began.
+    #[serde(rename = "task_from_ms")]
     pub leaf_from_ms: i64,
+    /// The session's segment log, oldest first; the last one is open.
+    pub segments: Vec<Segment>,
+    /// Whether `undo` would take back the last Done.
+    pub undoable: bool,
+}
+
+/// One stretch of the session's clock on one pointer. `to_ms` is `None` on the
+/// open one; `outcome` says how it closed.
+#[derive(Debug, Clone, Serialize)]
+pub struct Segment {
+    pub id: i64,
+    pub task_id: Option<i64>,
+    pub leaf_id: Option<i64>,
+    pub title: String,
+    pub planned_min: Option<i64>,
+    pub from_ms: i64,
+    pub to_ms: Option<i64>,
+    pub outcome: Option<String>,
+    #[serde(skip)]
+    event_id: Option<i64>,
+    #[serde(skip)]
+    prior_state: Option<String>,
+    #[serde(skip)]
+    prior_event_status: Option<String>,
+    #[serde(skip)]
+    booked_min: i64,
+}
+
+const SEG_COLS: &str = "id, task_id, leaf_id, title, planned_min, from_ms, to_ms, outcome, event_id, \
+                        prior_state, prior_event_status, booked_min";
+
+fn row_to_segment(r: &rusqlite::Row) -> rusqlite::Result<Segment> {
+    Ok(Segment {
+        id: r.get(0)?,
+        task_id: r.get(1)?,
+        leaf_id: r.get(2)?,
+        title: r.get(3)?,
+        planned_min: r.get(4)?,
+        from_ms: r.get(5)?,
+        to_ms: r.get(6)?,
+        outcome: r.get(7)?,
+        event_id: r.get(8)?,
+        prior_state: r.get(9)?,
+        prior_event_status: r.get(10)?,
+        booked_min: r.get(11)?,
+    })
+}
+
+fn segments(conn: &Connection, session_id: i64) -> rusqlite::Result<Vec<Segment>> {
+    let mut stmt = conn.prepare(&format!("SELECT {SEG_COLS} FROM work_segments WHERE session_id = ?1 ORDER BY id"))?;
+    let rows = stmt.query_map([session_id], row_to_segment)?.collect();
+    rows
+}
+
+/// The last Done, when nothing has moved the pointer since: the segment it
+/// closed and the one it opened.
+fn last_done(log: &[Segment]) -> Option<(&Segment, &Segment)> {
+    let [.., done, open] = log else { return None };
+    (done.outcome.as_deref() == Some("done") && open.to_ms.is_none() && done.to_ms == Some(open.from_ms))
+        .then_some((done, open))
+}
+
+/// Where the session's pointer rests: a task (and its leaf), or nothing in
+/// particular.
+#[derive(Debug, Clone, Default)]
+pub struct Pointer {
+    pub task_id: Option<i64>,
+    pub leaf_id: Option<i64>,
+    pub event_id: Option<i64>,
+    pub title: String,
+    pub planned_min: Option<i64>,
+}
+
+fn open_segment_at(conn: &Connection, session_id: i64, at: &Pointer, from_ms: i64) -> rusqlite::Result<()> {
+    conn.execute(
+        "INSERT INTO work_segments (session_id, task_id, leaf_id, event_id, title, planned_min, from_ms)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        rusqlite::params![session_id, at.task_id, at.leaf_id, at.event_id, at.title, at.planned_min, from_ms],
+    )?;
+    Ok(())
+}
+
+/// The session's columns follow its pointer; a new plan clears the notices
+/// the old one had already given.
+fn set_pointer(conn: &Connection, session_id: i64, at: &Pointer, from_ms: i64) -> rusqlite::Result<()> {
+    conn.execute(
+        "UPDATE work_sessions SET task_id = ?1, leaf_id = ?2, event_id = ?3, title = ?4, planned_min = ?5,
+             leaf_from_ms = ?6, end_notified_at = NULL, overrun_asked_at = NULL
+         WHERE id = ?7",
+        rusqlite::params![at.task_id, at.leaf_id, at.event_id, at.title, at.planned_min, from_ms, session_id],
+    )?;
+    Ok(())
+}
+
+/// Closes the open segment at `to_ms` and books its minutes to its node.
+fn close_segment(
+    conn: &Connection,
+    session_id: i64,
+    to_ms: i64,
+    outcome: &str,
+    prior: (Option<&str>, Option<&str>),
+) -> rusqlite::Result<Option<Segment>> {
+    let open: Option<Segment> = conn
+        .query_row(
+            &format!("SELECT {SEG_COLS} FROM work_segments WHERE session_id = ?1 AND to_ms IS NULL ORDER BY id DESC LIMIT 1"),
+            [session_id],
+            row_to_segment,
+        )
+        .optional()?;
+    let Some(seg) = open else { return Ok(None) };
+    let to_ms = to_ms.max(seg.from_ms);
+    let minutes = (to_ms - seg.from_ms) / 60_000;
+    if let Some(node) = seg.leaf_id.or(seg.task_id) {
+        book_minutes(conn, node, minutes)?;
+    }
+    conn.execute(
+        "UPDATE work_segments SET to_ms = ?1, outcome = ?2, prior_state = ?3, prior_event_status = ?4, booked_min = ?5
+         WHERE id = ?6",
+        rusqlite::params![to_ms, outcome, prior.0, prior.1, minutes, seg.id],
+    )?;
+    Ok(Some(seg))
 }
 
 fn row_to_session(r: &rusqlite::Row) -> rusqlite::Result<Session> {
@@ -79,6 +199,8 @@ fn row_to_session(r: &rusqlite::Row) -> rusqlite::Result<Session> {
         conversation_id: r.get(16)?,
         leaf_id: r.get(17)?,
         leaf_from_ms: r.get(18)?,
+        segments: Vec::new(),
+        undoable: false,
         leaf_title: None,
         leaf_path: Vec::new(),
         leaf_index: None,
@@ -98,6 +220,8 @@ fn session_tree(conn: &Connection, task_id: i64) -> rusqlite::Result<Option<crat
 }
 
 fn with_leaf(conn: &Connection, mut s: Session) -> rusqlite::Result<Session> {
+    s.segments = segments(conn, s.id)?;
+    s.undoable = last_done(&s.segments).is_some();
     let Some(leaf) = s.leaf_id else { return Ok(s) };
     s.leaf_title = conn
         .query_row("SELECT title FROM tasks WHERE id = ?1", [leaf], |r| r.get(0))
@@ -166,6 +290,11 @@ impl Session {
 
     pub fn elapsed_ms(&self, now: jiff::Timestamp) -> i64 {
         (since(&self.started_at, now) - self.paused_ms - self.paused_for_ms(now)).max(0)
+    }
+
+    /// Time on the pointer's current task: the open segment's share of the clock.
+    pub fn task_elapsed_ms(&self, now: jiff::Timestamp) -> i64 {
+        (self.elapsed_ms(now) - self.leaf_from_ms).max(0)
     }
 
     pub fn phase_elapsed_ms(&self, now: jiff::Timestamp) -> i64 {
@@ -291,6 +420,8 @@ pub fn start(
         ],
     )?;
     let id = conn.last_insert_rowid();
+    let pointer = Pointer { task_id, leaf_id, event_id: new.event_id, title: title.to_string(), planned_min: new.planned_min };
+    open_segment_at(conn, id, &pointer, 0)?;
     if !pomodoro {
         lay_opening_checks(conn, config_dir, user_id, username, id, title, new.planned_min, cfg.as_ref(), now)
             .map_err(StartError::Other)?;
@@ -442,9 +573,7 @@ fn close(
         "UPDATE work_sessions SET ended_at = ?1, outcome = ?2 WHERE id = ?3",
         (now.to_string(), outcome, session.id),
     )?;
-    if let Some(node) = session.leaf_id.or(session.task_id) {
-        book_minutes(conn, node, (session.elapsed_ms(now) - session.leaf_from_ms) / 60_000)?;
-    }
+    close_segment(conn, session.id, session.elapsed_ms(now), "ended", (None, None))?;
     let dropped = conn.execute(
         "UPDATE events SET status = 'dropped', decided_at = ?1
          WHERE work_session_id = ?2 AND status IN ('pending','snoozed')",
@@ -474,8 +603,8 @@ fn close(
     Ok(Some(session.id))
 }
 
-/// Rounds of work in sessions that started today and have ended: one for a
-/// single session, `round` for a pomodoro.
+/// Rounds of work in sessions that started today and have ended: `round` for
+/// a pomodoro, and for a single session each task it finished, one at least.
 pub fn rounds_today(
     conn: &Connection,
     user_id: i64,
@@ -484,7 +613,9 @@ pub fn rounds_today(
 ) -> Result<u32> {
     let (from, to) = clock.bounds(clock.today(now))?;
     let n: i64 = conn.query_row(
-        "SELECT COALESCE(SUM(CASE WHEN mode = 'pomodoro' THEN round ELSE 1 END), 0)
+        "SELECT COALESCE(SUM(CASE WHEN mode = 'pomodoro' THEN round ELSE MAX(1,
+             (SELECT COUNT(*) FROM work_segments g WHERE g.session_id = work_sessions.id AND g.outcome = 'done'))
+         END), 0)
          FROM work_sessions
          WHERE user_id = ?1 AND ended_at IS NOT NULL AND started_at >= ?2 AND started_at < ?3",
         rusqlite::params![user_id, from.to_string(), to.to_string()],
@@ -512,6 +643,7 @@ pub fn discard(
         (now.to_string(), id),
     )?;
     conn.execute("UPDATE events SET work_session_id = NULL WHERE work_session_id = ?1", [id])?;
+    conn.execute("DELETE FROM work_segments WHERE session_id = ?1", [id])?;
     conn.execute("DELETE FROM work_sessions WHERE id = ?1", [id])?;
     crate::log::record(conn, Some(user_id), "work_session_discarded", &format!("session {id}"))?;
     if let Some(thread) = session.conversation_id {
@@ -525,16 +657,17 @@ pub fn discard(
     Ok(true)
 }
 
-/// Books the minutes worked against the node and every node above it.
+/// Books the minutes worked against the node and every node above it; a
+/// negative count takes back what an undone segment booked.
 fn book_minutes(conn: &Connection, task_id: i64, minutes: i64) -> rusqlite::Result<()> {
-    if minutes <= 0 {
+    if minutes == 0 {
         return Ok(());
     }
     conn.execute(
         "WITH RECURSIVE up(id) AS (
              SELECT ?1 UNION ALL SELECT t.parent_id FROM tasks t JOIN up ON t.id = up.id
              WHERE t.parent_id IS NOT NULL)
-         UPDATE tasks SET actual_min = COALESCE(actual_min, 0) + ?2 WHERE id IN up",
+         UPDATE tasks SET actual_min = MAX(0, COALESCE(actual_min, 0) + ?2) WHERE id IN up",
         (task_id, minutes),
     )?;
     Ok(())
@@ -657,9 +790,9 @@ pub fn resume(
 }
 
 /// Moves the session to `leaf_id`, or to the next open leaf after the current
-/// one under the session's task, never past it. The minutes on the leaf it
-/// leaves are booked to that leaf. With nothing open after it, the session
-/// stays where it is.
+/// one under the session's task, never past it. The segment on the leaf it
+/// leaves closes and is booked to that leaf. With nothing open after it, the
+/// session stays where it is.
 pub fn advance_leaf(
     conn: &Connection,
     user_id: i64,
@@ -686,28 +819,213 @@ pub fn advance_leaf(
             .leaf_id
             .and_then(|cur| leaves.iter().position(|l| l.id == cur))
             .map_or(0, |at| at + 1);
-        let open = |t: &&&crate::tasks::Task| matches!(t.state.as_str(), "open" | "in_progress");
-        let Some(next) = leaves[after.min(leaves.len())..].iter().find(open) else {
+        let Some(next) = leaves[after.min(leaves.len())..].iter().find(|t| is_live(&t.state)) else {
             return Ok(Some(session));
         };
         next.id
     };
-
     if Some(target) == session.leaf_id {
         return Ok(Some(session));
     }
+    let planned = tree.find(target).and_then(|t| t.task.duration_min).map(i64::from);
+    let pointer = Pointer {
+        task_id: Some(task_id),
+        leaf_id: Some(target),
+        event_id: session.event_id,
+        title: session.title.clone(),
+        planned_min: planned,
+    };
+    move_pointer(conn, &session, &pointer, "moved", (None, None), now)?;
+    Ok(open_named(conn, user_id, id)?)
+}
+
+fn is_live(state: &str) -> bool {
+    matches!(state, "open" | "in_progress")
+}
+
+/// Closes the open segment with `outcome`, rests the pointer on `to` and opens
+/// its segment where the last one ended.
+fn move_pointer(
+    conn: &Connection,
+    session: &Session,
+    to: &Pointer,
+    outcome: &str,
+    prior: (Option<&str>, Option<&str>),
+    now: jiff::Timestamp,
+) -> rusqlite::Result<()> {
     let tx = conn.is_autocommit().then(|| conn.unchecked_transaction()).transpose()?;
-    let minutes = (session.elapsed_ms(now) - session.leaf_from_ms).max(0) / 60_000;
-    if let Some(node) = session.leaf_id.or(session.task_id) {
-        book_minutes(conn, node, minutes)?;
-    }
-    conn.execute(
-        "UPDATE work_sessions SET leaf_id = ?1, leaf_from_ms = leaf_from_ms + ?2 WHERE id = ?3",
-        (target, minutes * 60_000, id),
-    )?;
+    let at = session.elapsed_ms(now);
+    close_segment(conn, session.id, at, outcome, prior)?;
+    open_segment_at(conn, session.id, to, at)?;
+    set_pointer(conn, session.id, to, at)?;
     if let Some(tx) = tx {
         tx.commit()?;
     }
+    Ok(())
+}
+
+/// Rests the running session's pointer on another task, or on nothing in
+/// particular, keeping its clock. A task or event named by someone else is
+/// refused.
+pub fn point(
+    conn: &Connection,
+    user_id: i64,
+    id: i64,
+    to: &NewSession,
+    now: jiff::Timestamp,
+) -> Result<Option<Session>, StartError> {
+    let Some(session) = open_named(conn, user_id, id)? else { return Ok(None) };
+    let title = to.title.trim();
+    if title.is_empty() || title.len() > MAX_TITLE_BYTES {
+        return Err(StartError::Invalid(format!("title must be 1 to {MAX_TITLE_BYTES} bytes")));
+    }
+    if let Some(min) = to.planned_min {
+        if !(1..=MAX_PLANNED_MIN).contains(&min) {
+            return Err(StartError::Invalid(format!("planned_min must be 1 to {MAX_PLANNED_MIN}")));
+        }
+    }
+    let (task_id, leaf_id) = resolve_leaf(conn, user_id, to.task_id, to.leaf_id)?;
+    if let Some(ev) = to.event_id {
+        if crate::plan::event_gate(conn, user_id, ev).map_err(StartError::Other)?.is_none() {
+            return Err(StartError::Invalid(format!("no event {ev}")));
+        }
+    }
+    if task_id == session.task_id && leaf_id == session.leaf_id && title == session.title {
+        return Ok(Some(session));
+    }
+    let pointer = Pointer { task_id, leaf_id, event_id: to.event_id, title: title.to_string(), planned_min: to.planned_min };
+    move_pointer(conn, &session, &pointer, "moved", (None, None), now)?;
+    crate::log::record(conn, Some(user_id), "work_session_pointed", &format!("session {id} {title:?}"))
+        .map_err(StartError::Other)?;
+    Ok(open_named(conn, user_id, id)?)
+}
+
+/// A title that opens with the task's own category says the course twice over.
+fn without_category(title: &str, category: &str) -> String {
+    let rest = title.strip_prefix(&format!("{category} — ")).map(str::trim).unwrap_or_default();
+    if category.is_empty() || rest.is_empty() { title.to_string() } else { rest.to_string() }
+}
+
+/// Where Done goes next: the next open leaf of the session's task, else the
+/// first candidate that is another task, else nothing in particular.
+fn next_pointer(
+    conn: &Connection,
+    config_dir: &Path,
+    user_id: i64,
+    username: &str,
+    session: &Session,
+    now: jiff::Timestamp,
+) -> Result<Pointer> {
+    if let Some(task_id) = session.task_id {
+        if let Some(tree) = crate::tasks::node(conn, user_id, task_id)? {
+            if let Some(leaf) = tree.first_open_leaf().filter(|l| l.id != task_id) {
+                return Ok(Pointer {
+                    task_id: Some(task_id),
+                    leaf_id: Some(leaf.id),
+                    event_id: session.event_id,
+                    title: session.title.clone(),
+                    planned_min: leaf.duration_min.map(i64::from),
+                });
+            }
+        }
+    }
+    let cfg = crate::config::UserConfig::load(config_dir, username).ok();
+    let clock = cfg.as_ref().map_or_else(crate::zone::Clock::utc, crate::zone::Clock::of);
+    let lead_min = i64::from(cfg.map(|c| c.tuning).unwrap_or_default().lead_min());
+    let next = crate::order::candidates(conn, user_id, &clock, lead_min, now, 5)?
+        .into_iter()
+        .find(|e| Some(e.task.task.id) != session.task_id);
+    Ok(match next {
+        Some(e) => Pointer {
+            task_id: Some(e.task.task.id),
+            leaf_id: Some(e.leaf.as_ref().map_or(e.task.task.id, |l| l.id)),
+            event_id: e.event_id,
+            title: without_category(&e.task.task.title, &e.task.task.category),
+            planned_min: e.planned_min.map(i64::from),
+        },
+        None => Pointer { title: text::work_time(Lang::for_user(config_dir, username)), ..Pointer::default() },
+    })
+}
+
+/// Done: the open segment closes as done, its task (or leaf) and block are
+/// marked done, and the pointer moves on so the next task starts on the same
+/// clock. What it changed is kept on the segment for `undo`.
+pub fn done(
+    conn: &Connection,
+    config_dir: &Path,
+    user_id: i64,
+    username: &str,
+    id: i64,
+    now: jiff::Timestamp,
+) -> Result<Option<Session>> {
+    let Some(session) = open_named(conn, user_id, id)? else { return Ok(None) };
+    catch_up(conn, config_dir, &session, now)?;
+    let Some(session) = open_named(conn, user_id, id)? else { return Ok(None) };
+    let tx = conn.unchecked_transaction()?;
+    let node = session.leaf_id.or(session.task_id);
+    let prior_state = match node {
+        Some(n) => crate::tasks::get(conn, user_id, n)?.map(|t| t.state),
+        None => None,
+    };
+    let prior_event: Option<String> = match session.event_id {
+        Some(ev) => conn.query_row("SELECT status FROM events WHERE id = ?1", [ev], |r| r.get(0)).optional()?,
+        None => None,
+    };
+    if let (Some(n), Some(state)) = (node, prior_state.as_deref()) {
+        if state != "done" {
+            let patch = crate::tasks::TaskPatch { state: Some("done".into()), ..Default::default() };
+            crate::tasks::update(conn, user_id, n, &patch).map_err(|e| anyhow::anyhow!("{e}"))?;
+        }
+    }
+    if let Some(ev) = session.event_id.filter(|_| prior_event.as_deref() != Some("done")) {
+        crate::plan::set_status(conn, user_id, ev, "done")?;
+    }
+    let next = next_pointer(conn, config_dir, user_id, username, &session, now)?;
+    move_pointer(conn, &session, &next, "done", (prior_state.as_deref(), prior_event.as_deref()), now)?;
+    crate::log::record(conn, Some(user_id), "work_segment_done", &format!("session {id} {:?}", session.title))?;
+    tx.commit()?;
+    Ok(open_named(conn, user_id, id)?)
+}
+
+/// Takes back the last Done while nothing has moved since: the segment it
+/// opened folds back into the one it closed, which runs on as if never
+/// closed, and the task, its block and its booked minutes are put back.
+pub fn undo(conn: &Connection, user_id: i64, id: i64) -> Result<Option<Session>, StartError> {
+    let Some(session) = open_named(conn, user_id, id)? else { return Ok(None) };
+    let Some((done, opened)) = last_done(&session.segments) else {
+        return Err(StartError::Invalid("there is no Done to take back".into()));
+    };
+    let (done, opened) = (done.clone(), opened.clone());
+    let tx = conn.unchecked_transaction()?;
+    conn.execute("DELETE FROM work_segments WHERE id = ?1", [opened.id])?;
+    conn.execute(
+        "UPDATE work_segments SET to_ms = NULL, outcome = NULL, prior_state = NULL, prior_event_status = NULL,
+             booked_min = 0
+         WHERE id = ?1",
+        [done.id],
+    )?;
+    let node = done.leaf_id.or(done.task_id);
+    if let Some(n) = node {
+        book_minutes(conn, n, -done.booked_min)?;
+    }
+    if let (Some(n), Some(state)) = (node, done.prior_state.as_deref().filter(|s| *s != "done")) {
+        let patch = crate::tasks::TaskPatch { state: Some(state.to_string()), ..Default::default() };
+        crate::tasks::update(conn, user_id, n, &patch).map_err(|e| anyhow::anyhow!("{e}"))?;
+    }
+    if let (Some(ev), Some(status)) = (done.event_id, done.prior_event_status.as_deref().filter(|s| *s != "done")) {
+        conn.execute("UPDATE events SET status = ?1, decided_at = NULL WHERE id = ?2", (status, ev))?;
+    }
+    let back = Pointer {
+        task_id: done.task_id,
+        leaf_id: done.leaf_id,
+        event_id: done.event_id,
+        title: done.title.clone(),
+        planned_min: done.planned_min,
+    };
+    set_pointer(conn, id, &back, done.from_ms)?;
+    crate::log::record(conn, Some(user_id), "work_segment_undone", &format!("session {id} {:?}", done.title))
+        .map_err(StartError::Other)?;
+    tx.commit()?;
     Ok(open_named(conn, user_id, id)?)
 }
 
@@ -909,7 +1227,7 @@ pub fn planned_end(conn: &Connection, config_dir: &Path, now: jiff::Timestamp) -
         .query_map([], |r| Ok((row_to_session(r)?, r.get(NCOLS)?, r.get(NCOLS + 1)?)))?
         .collect::<rusqlite::Result<Vec<_>>>()?
         .into_iter()
-        .filter(|(s, _, _)| s.elapsed_ms(now) >= s.planned_min.unwrap_or_default() * 60_000)
+        .filter(|(s, _, _)| s.task_elapsed_ms(now) >= s.planned_min.unwrap_or_default() * 60_000)
         .collect();
     drop(stmt);
 
@@ -956,7 +1274,7 @@ pub fn overrun(conn: &Connection, config_dir: &Path, now: jiff::Timestamp) -> Re
     let mut asks = Vec::new();
     for (session, user_id, username, asked) in open {
         let planned = session.planned_min.unwrap_or_default();
-        let elapsed_ms = session.elapsed_ms(now);
+        let elapsed_ms = session.task_elapsed_ms(now);
         let past = |pct: i64| elapsed_ms >= planned * 60_000 * pct / 100;
         let elapsed = elapsed_ms / 60_000;
         let lang = Lang::for_user(config_dir, &username);
@@ -1073,7 +1391,7 @@ pub fn close_abandoned(
         } else {
             let Some(left) = gone_since(user_id) else { continue };
             let unattended = session.paused_at.is_some()
-                || session.planned_min.is_none_or(|min| session.elapsed_ms(now) >= min * 60_000);
+                || session.planned_min.is_none_or(|min| session.task_elapsed_ms(now) >= min * 60_000);
             let started = session.started_at.parse::<jiff::Timestamp>().unwrap_or(now);
             let last = crate::presence::last_active(conn, user_id)?
                 .map_or(left.max(started), |seen| seen.max(left).max(started));
@@ -1081,7 +1399,7 @@ pub fn close_abandoned(
                 continue;
             }
             let plan_end = session.planned_min.filter(|_| session.paused_at.is_none()).map(|min| {
-                now - jiff::SignedDuration::from_millis(session.elapsed_ms(now) - min * 60_000)
+                now - jiff::SignedDuration::from_millis(session.task_elapsed_ms(now) - min * 60_000)
             });
             ("every client gone", plan_end.map_or(last, |end| end.max(last)))
         };

@@ -279,6 +279,12 @@ pub fn round_body(l: Lang, task: &str) -> String {
     }
 }
 
+/// The title a session's pointer carries while it rests on no task; the web
+/// client's `session.workTime` says the same.
+pub fn work_time(l: Lang) -> String {
+    l.pick("Work time", "作業時間")
+}
+
 pub fn times_up(l: Lang) -> String {
     l.pick("Time's up.", "時間です。")
 }

@@ -20,7 +20,6 @@ import { BriefSheet } from '../briefSheet'
 import { latest, quiet } from '../coalesce'
 import type { ToastAction } from '../app'
 import { DayLine as DayLineView, minutesOf } from '../dayline'
-import { desktop } from '../desktop'
 import { eventFacts, nextUp } from '../events'
 import * as fx from '../fx'
 import { arcPath, Circle, Gauge, STROKE, VB, type ArcLine } from '../gauge'
@@ -36,19 +35,23 @@ import { dayLineEnd, workDate, workMinutes } from '../workday'
 import { eventLabel } from '../receipts'
 import {
   effectiveStart,
-  elapsedSec,
   isPaused,
   markEnding,
   pausedAt,
   phaseStart,
   plannedSec,
   quickStop,
+  sessionKey as keyOf,
+  doneCount,
+  openSegment,
+  taskElapsedSec,
+  taskStart,
   type FocusSession,
 } from '../session'
 import { reuse, useSameArray, useStableCallback } from '../stable'
 import { Tick } from '../tick'
-import { findNode, leaves } from '../tree'
-import type { DayView, PlanEvent, QueueEntry, QueueReason, SessionPhase, SessionStart, Task, TaskNode, TaskNotify } from '../types'
+import { findNode } from '../tree'
+import type { DayView, PlanEvent, QueueEntry, QueueReason, SessionPhase, SessionStart, TaskNode, TaskNotify } from '../types'
 import { Urgent } from '../urgent'
 import { capped } from '../wave'
 import { CalendarSection as CalendarView } from './Calendar'
@@ -70,8 +73,6 @@ const WAKE_EVENTS = ['mousemove', 'wheel', 'keydown', 'touchstart', 'pointerdown
 
 // Drop has no server-side reversal, so the request waits out the undo window.
 const dropHold = makeHold<number>()
-// Nor does finishing, so the last step's write waits the same way.
-const doneHold = makeHold<FocusSession>()
 const stopHold = makeHold<FocusSession>()
 
 // Stopping takes finishing's path: the face clears at once and the end waits out the undo window.
@@ -102,6 +103,35 @@ export function stopSession(
   })
 }
 
+// Done is the server's: the task is finished and the pointer moves on to the
+// next on the same clock; Undo asks the server to take that back.
+export function finishTask(
+  s: FocusSession,
+  put: (s: FocusSession | null) => void,
+  changed: () => void,
+  say: (text: string, action?: ToastAction) => void,
+): Promise<void> {
+  return api.doneWorkSession(s.id).then(
+    (next) => {
+      put(next)
+      changed()
+      say(t('toast.done'), {
+        label: t('toast.undo'),
+        run: () => {
+          api.undoWorkSession(next.id).then(
+            (back) => {
+              put(back)
+              changed()
+            },
+            () => say(t('toast.undoFailed')),
+          )
+        },
+      })
+    },
+    () => say(t('session.saveFailed')),
+  )
+}
+
 const clamp = (v: number) => Math.min(1, Math.max(0, v))
 
 // A size in pixels at 1440x900, read through the viewport's own scale.
@@ -119,8 +149,6 @@ function leftToday(): boolean {
   }
 }
 
-const isLive = (t: Task) => t.state === 'open' || t.state === 'in_progress'
-
 // A leaf below the session's task, named with the node it hangs from; null when
 // the task is its own leaf. A session kept from an older build may lack the path.
 function leafOf(s: FocusSession): { name: string; of: string } | null {
@@ -134,7 +162,6 @@ function entryLeaf(e: QueueEntry): { name: string; of: string } | null {
 }
 
 // A discarded session's id can be handed out again, so its start tells the two apart.
-const keyOf = (s: FocusSession) => `${s.id}@${s.started_at}`
 
 const HINTED_KEY = 'note.hints.session.last'
 
@@ -203,14 +230,6 @@ function waitStart(events: PlanEvent[], now: number): number {
     .map((ev) => minutesOf(ev.end_wall_time ?? ev.wall_time))
     .filter((m) => m <= now)
   return ended.length ? Math.max(...ended) : 6 * 60
-}
-
-// The column is replaced rather than appended to server-side, so the text the
-// session started with has to travel back out with the new line.
-function withElapsedNote(previous: string, elapsed: number): string {
-  const day = new Date().toISOString().slice(0, 10)
-  const line = t('session.focusedNote', { day, n: Math.max(1, Math.round(elapsed / 60)) })
-  return previous.trim() ? `${previous.trim()}\n${line}` : line
 }
 
 // Text the morph can carry word by word.
@@ -418,7 +437,7 @@ export function Home({
     useMemo(
       () =>
         (events ?? []).filter(
-          (ev) => ev.kind !== 'trigger' && ev.id !== dropHold.held() && ev.id !== doneHold.held()?.event_id,
+          (ev) => ev.kind !== 'trigger' && ev.id !== dropHold.held(),
         ),
       [events, beat],
     ),
@@ -479,64 +498,6 @@ export function Home({
   const resume = () => session && void route(() => api.resumeWorkSession(session.id))
   const backToIt = () => session && void route(() => api.skipBreak(session.id))
 
-  // Ending closes the session at once and holds the writes, so Undo is a toast
-  // rather than a question asked before the fact.
-  const complete = (s: FocusSession, task: Task | null) => {
-    const elapsed = elapsedSec(s)
-    markEnding(s.id)
-    const send = () => {
-      const settled = () => {
-        markEnding(null)
-        onChanged()
-      }
-      api.endWorkSession(s.id, 'done').then(settled, settled)
-      if (task) {
-        api
-          .patchTask(task.id, { state: 'done', notes: withElapsedNote(task.notes, elapsed) })
-          .then(onChanged)
-          .catch(() => notify(t('session.saveFailed')))
-      }
-      if (s.event_id !== null) {
-        api
-          .eventAction(s.event_id, 'done')
-          .then(onChanged)
-          .catch(() => notify(t('block.doneFailed')))
-      }
-    }
-    doneHold.start(s, send)
-    setSession(null)
-    onChanged()
-    notify(t('toast.done'), {
-      label: t('toast.undo'),
-      run: () => {
-        if (!doneHold.cancel(s)) return
-        markEnding(null)
-        tick((n) => n + 1)
-        setSession(s)
-      },
-    })
-  }
-
-  // The leaf's own write waits out the undo window, and undoing it hands the
-  // session back to the leaf it was on.
-  const advance = (s: FocusSession, step: Task) => {
-    const notes = withElapsedNote(step.notes, elapsedSec(s))
-    doneHold.start(s, () => {
-      api
-        .patchTask(step.id, { state: 'done', notes })
-        .then(onChanged)
-        .catch(() => notify(t('session.saveFailed')))
-    })
-    onChanged()
-    notify(t('toast.done'), {
-      label: t('toast.undo'),
-      run: () => {
-        if (!doneHold.cancel(s)) return
-        void route(() => api.advanceWorkSession(s.id, step.id))
-      },
-    })
-  }
-
   // The task the session runs, as the task list has it.
   const [own, setOwn] = useState<{ key: string; node: TaskNode } | null>(null)
   const ownNow = useRef(own)
@@ -564,44 +525,6 @@ export function Home({
       ? own.node.category
       : (strip?.items.find((e) => e.task.id === s.task_id)?.task.category ?? '')
 
-  // The leaf reached by an advance on this screen fills by its own clock; a leaf
-  // found on load fills by the session's.
-  const stepClock = useRef<{ key: string; leafId: number; startedAt: number; pausedMs: number; plannedSec: number } | null>(null)
-
-  // The leaf the session is on, and whether the server finds an open one after it.
-  const finish = async (): Promise<'advanced' | 'completed' | null> => {
-    const s = session
-    if (!s || pending) return null
-    setPending(true)
-    try {
-      const nodes = s.task_id === null ? [] : await api.tasks()
-      const base = s.task_id === null ? null : findNode(nodes, s.task_id)
-      const current = findNode(nodes, s.leaf_id ?? s.task_id ?? NaN)
-      const below = s.leaf_id !== null && s.leaf_id !== s.task_id
-      const stepped = below && current ? await api.advanceWorkSession(s.id) : null
-      if (stepped && current && stepped.leaf_id !== null && stepped.leaf_id !== s.leaf_id) {
-        const next = findNode(nodes, stepped.leaf_id)
-        const ahead = base ? leaves(base) : []
-        const left = ahead.slice(ahead.findIndex((l) => l.id === stepped.leaf_id)).filter(isLive).length
-        const share = s.planned_min === null || left === 0 ? null : (s.planned_min * 60) / left
-        const stepSec = next?.duration_min != null ? next.duration_min * 60 : share
-        stepClock.current = stepSec
-          ? { key: keyOf(stepped), leafId: stepped.leaf_id, startedAt: Date.now(), pausedMs: stepped.paused_ms, plannedSec: stepSec }
-          : null
-        setSession(stepped)
-        advance(s, current)
-        return 'advanced'
-      }
-      complete(s, current)
-      return 'completed'
-    } catch {
-      notify(t('session.saveFailed'))
-      return null
-    } finally {
-      setPending(false)
-    }
-  }
-
   // A phase the client clock has reached before the server's sweep has flipped it.
   const [ahead, setAhead] = useState<{ key: string; phase: SessionPhase; round: number; at: number } | null>(null)
   const lead = session && ahead?.key === keyOf(session) ? ahead : null
@@ -615,13 +538,13 @@ export function Home({
   const planned = session ? plannedSec(session) : null
   // Past the planned end the counter leaves the preference behind and counts the
   // overrun up; a pomodoro round is the server's to end, so it never runs over.
-  const over = session !== null && !pomodoro && planned !== null && elapsedSec(session) > planned
+  const over = session !== null && !pomodoro && planned !== null && taskElapsedSec(session) > planned
 
   const counter = (s: FocusSession) => {
     const total = pomodoro ? phaseSec : planned
     return (
       <NowCounter
-        startedAt={pomodoro ? phaseFrom(s) : effectiveStart(s) + (over ? (total ?? 0) * 1000 : 0)}
+        startedAt={pomodoro ? phaseFrom(s) : taskStart(s) + (over ? (total ?? 0) * 1000 : 0)}
         durationSec={total ?? 0}
         mode={pomodoro ? 'remaining' : over || total === null ? 'elapsed' : prefs.counter}
         pausedAt={pausedAt(s)}
@@ -632,14 +555,8 @@ export function Home({
   const sessionFracAt = (s: FocusSession) => () => {
     const total = pomodoro ? phaseSec : planned
     if (!total) return 0
-    const from = pomodoro ? phaseFrom(s) : effectiveStart(s)
+    const from = pomodoro ? phaseFrom(s) : taskStart(s)
     return ((pausedAt(s) ?? Date.now()) - from) / (total * 1000)
-  }
-
-  const stepFracAt = (s: FocusSession) => {
-    const c = stepClock.current
-    if (onBreak || !c || c.key !== keyOf(s) || c.leafId !== s.leaf_id) return sessionFracAt(s)
-    return () => ((pausedAt(s) ?? Date.now()) - c.startedAt - (s.paused_ms - c.pausedMs)) / (c.plannedSec * 1000)
   }
 
   const sessionNum = (s: FocusSession, size: number) => (
@@ -697,8 +614,8 @@ export function Home({
   const hold = useRef(false)
   const drawNext = useRef(false)
   const switching = useRef(false)
-  const lastStartAt = useRef(0)
-  const drag = useRef<{ x: number; y: number; t: number; dx: number; dy: number; asleep: boolean } | null>(null)
+  const stripEl = useRef<HTMLDivElement>(null)
+  const drag = useRef<{ x: number; y: number; t: number; dx: number; dy: number; axis: 'x' | 'y' | null; asleep: boolean } | null>(null)
   const wheel = useRef({ dx: 0, timer: 0 })
   const dotsTimer = useRef(0)
   const timers = useRef<number[]>([])
@@ -709,6 +626,9 @@ export function Home({
   const [rounds, setRounds] = useState(0)
   const [settling, setSettling] = useState(false)
   const [strip, setStrip] = useState<{ items: QueueEntry[]; index: number } | null>(null)
+  // The queue laid out before a start, so a swipe picks what the tap will start.
+  const [pick, setPick] = useState<{ items: QueueEntry[]; index: number } | null>(null)
+  const picking = useRef(false)
   const [sessionHint, setSessionHint] = useState(false)
   const phase: 'idle' | 'settling' | 'working' | 'paused' | 'break' = settling
     ? 'settling'
@@ -725,16 +645,16 @@ export function Home({
   const phaseKey = session ? `${sessionKey}:${shownPhase}:${shownRound}` : null
   // Rounds and sessions finished today are beads; the running round is the next one,
   // and a break stands on the round it follows, which is already lit.
-  const ring = rounds + (pomodoro ? shownRound - 1 : 0)
+  const ring = rounds + (pomodoro ? shownRound - 1 : session ? doneCount(session) : 0)
   const done = ring + (onBreak ? 1 : 0)
   const total = Math.max(4, done + 1)
   const marks = useRef({ ring, done, total })
   marks.current = { ring, done, total }
-  const slotCount = strip ? strip.items.length + 1 : 1
-  const slotIndex = strip?.index ?? 0
+  const lane = strip ?? (shown ? null : pick)
+  const slotCount = lane ? lane.items.length + 1 : 1
+  const slotIndex = lane?.index ?? 0
   const faceSize = mobile ? 320 : 440
   const boxWidth = () => faceBox.current?.offsetWidth ?? faceSize
-
 
   const snapTo = (i: number) => {
     const rail = railEl.current
@@ -749,16 +669,43 @@ export function Home({
     if (!held) dotsTimer.current = window.setTimeout(() => dots.classList.remove('on'), 1400)
   }
 
+  const loadPick = async () => {
+    if (pick || picking.current || session || settling) return
+    picking.current = true
+    try {
+      const items = await api.candidates(5)
+      if (sessionKeyNow.current) return
+      if (items.length) setPick({ items, index: 1 })
+      else notify(t('session.nothingOpen'))
+    } catch {
+      notify(t('common.unreachable'))
+    } finally {
+      picking.current = false
+    }
+  }
+
+  const pickAt = (slot: number) => {
+    if (!pick) return
+    const index = Math.min(pick.items.length, Math.max(0, slot))
+    snapTo(index)
+    showDots()
+    if (index !== pick.index) setPick({ ...pick, index })
+  }
+
   const begin = async () => {
     if (settling || pending) return
     setSettling(true)
     let items: QueueEntry[]
-    try {
-      items = await api.candidates(5)
-    } catch {
-      setSettling(false)
-      notify(t('common.unreachable'))
-      return
+    let index = 1
+    if (pick) ({ items, index } = pick)
+    else {
+      try {
+        items = await api.candidates(5)
+      } catch {
+        setSettling(false)
+        notify(t('common.unreachable'))
+        return
+      }
     }
     if (!items.length) {
       setSettling(false)
@@ -766,10 +713,9 @@ export function Home({
       return
     }
     hintUsed('start')
-    setStrip({ items, index: 1 })
-    lastStartAt.current = Date.now()
+    setStrip({ items, index })
     drawNext.current = true
-    openNow(sessionFor(items[0]))
+    openNow(index === 0 ? workTime() : sessionFor(items[index - 1]))
     // A start the server refused leaves no session to draw.
     window.setTimeout(() => {
       if (!drawNext.current) return
@@ -813,11 +759,10 @@ export function Home({
         return
       }
     }
-    lastStartAt.current = Date.parse(s.started_at)
     setStrip({ items, index })
   }
 
-  // Within a minute of its start the session left behind is discarded, not ended.
+  // A swipe rests the session's pointer on another slot; the clock runs on.
   const switchTo = async (slot: number) => {
     const s = session
     const target = Math.min(slotCount - 1, Math.max(0, slot))
@@ -831,29 +776,21 @@ export function Home({
     setLanding(s)
     setStrip({ ...strip, index: target })
     try {
-      await api.endWorkSession(s.id, 'stopped', Date.now() - lastStartAt.current < 60_000)
+      setSession(await api.pointWorkSession(s.id, target === 0 ? workTime() : sessionFor(strip.items[target - 1])))
+      onChanged()
     } catch {
-      switching.current = false
-      setLanding(null)
       setStrip(strip)
       snapTo(strip.index)
       notify(t('common.unreachable'))
-      return
-    }
-    lastStartAt.current = Date.now()
-    openNow(target === 0 ? workTime() : sessionFor(strip.items[target - 1]))
-    window.setTimeout(() => {
+    } finally {
       switching.current = false
-      setLanding((l) => (l === s ? null : l))
-    }, 10_000)
+      setLanding(null)
+    }
   }
 
   const later = (fn: () => void, ms: number) => {
     timers.current.push(window.setTimeout(fn, ms))
   }
-  // Not cleared on unmount: a finish under way still reaches the server.
-  const wait = (ms: number) => new Promise<void>((r) => window.setTimeout(r, ms))
-
   const layBeads = () => {
     const face = faceBox.current
     if (!face) return
@@ -889,42 +826,36 @@ export function Home({
     later(() => fx.open(face, fill, track, () => (hold.current = false)), 500)
   }
 
-  // The ring closes, the wave leaves it, and the face empties before the session
-  // settles; a task with a step left draws the ring again for that step.
+  // Done is dispatched; the face answers when the state comes back with the
+  // pointer moved (see `playTaskDone`), whoever sent it.
   const finishSession = async () => {
+    if (!session || settling || pending || hold.current) return
+    setPending(true)
+    try {
+      await finishTask(session, setSession, onChanged, notify)
+    } finally {
+      setPending(false)
+    }
+  }
+
+  // A task finished: the ring closes on its bead, a wave leaves it, and the arc
+  // draws again for the task the pointer moved to.
+  const playTaskDone = () => {
     const face = faceBox.current
     const fill = fillEl.current
     const track = trackEl.current
-    if (!session || settling || pending || hold.current) return
-    if (!face || !fill || !track) {
-      await finish()
-      return
-    }
+    if (!face || !fill || !track || hold.current) return
     hold.current = true
     closing.current = true
     navigator.vibrate?.([30, 40, 30])
-    fx.closeRing(face, fill, marks.current.ring, marks.current.total)
+    fx.closeRing(face, fill, Math.max(0, marks.current.ring - 1), marks.current.total)
     const still = reducedMotion()
-    await wait(still ? 200 : 420)
-    if (!still && home.current) fx.wave(face, home.current)
-    if (!still) await wait(1080)
-    const veil = home.current?.querySelector<HTMLElement>('.veil') ?? null
-    const fading = [track, fill, railEl.current, veil, ...face.querySelectorAll('.bead')].filter((el) => el !== null)
-    if (still) gsap.set(fading, { opacity: 0 })
-    else await gsap.to(fading, { opacity: 0, duration: 0.6 })
-    const result = await finish()
-    closing.current = false
-    if (result === 'completed') {
-      veil?.remove()
-      hold.current = false
-      return
-    }
-    if (railEl.current) gsap.set(railEl.current, { clearProps: 'opacity' })
-    if (veil && onBreak) gsap.set(veil, { opacity: 1 })
-    else veil?.remove()
-    layBeads()
-    if (result === 'advanced') fx.open(face, fill, track, () => (hold.current = false))
-    else hold.current = false
+    if (!still) later(() => home.current && fx.wave(face, home.current), 420)
+    later(() => {
+      closing.current = false
+      layBeads()
+      fx.open(face, fill, track, () => (hold.current = false))
+    }, still ? 200 : 1300)
   }
 
   const tap = () => {
@@ -947,14 +878,42 @@ export function Home({
       </button>
     )
 
-  const popButton = desktop()?.widget && (
-    <button className="btn-round face-pop" aria-label={t('session.widget')} onClick={() => desktop()?.widget?.()}>
-      <svg viewBox="0 0 24 24" aria-hidden="true">
-        <path fillRule="evenodd" d="M5.5 5h13A2.5 2.5 0 0 1 21 7.5v9a2.5 2.5 0 0 1-2.5 2.5h-13A2.5 2.5 0 0 1 3 16.5v-9A2.5 2.5 0 0 1 5.5 5zm.25 1.75a1 1 0 0 0-1 1v8.5a1 1 0 0 0 1 1h12.5a1 1 0 0 0 1-1v-8.5a1 1 0 0 0-1-1z" />
-        <rect x="10.75" y="10.5" width="7" height="5.25" rx="1" />
-      </svg>
-    </button>
-  )
+  // A vertical drag carries the face's words with it; past PULL, down finishes and up stops.
+  const PULL = 70
+  const pullTo = (dy: number) => {
+    const face = faceBox.current
+    const el = stripEl.current
+    if (!face || !el) return
+    const far = Math.abs(dy)
+    const armed = far >= PULL
+    if (armed && face.dataset.armed !== 'true') navigator.vibrate?.(12)
+    gsap.killTweensOf(el)
+    gsap.set(el, { y: Math.sign(dy) * (armed ? PULL + (far - PULL) * 0.25 : far) * 0.75 })
+    face.dataset.pull = dy > 0 ? 'done' : 'stop'
+    face.dataset.armed = String(armed)
+    face.style.setProperty('--pull', String(Math.min(1, far / PULL)))
+  }
+  const letGo = () => {
+    const face = faceBox.current
+    if (face) {
+      delete face.dataset.pull
+      delete face.dataset.armed
+      face.style.removeProperty('--pull')
+    }
+    const el = stripEl.current
+    if (el) gsap.to(el, { y: 0, duration: reducedMotion() ? 0 : 0.35, ease: 'power3.out', overwrite: true })
+  }
+
+  // Sideways moves along the queue: the running session's, or before a start the one to pick from.
+  const laneReady = () => {
+    if (session) {
+      if (!strip) void loadStrip()
+      return !!strip
+    }
+    if (!pick) void loadPick()
+    return !!pick
+  }
+  const moveTo = (slot: number) => (session ? void switchTo(slot) : pickAt(slot))
 
   const surface = {
     tabIndex: 0,
@@ -962,7 +921,7 @@ export function Home({
     'aria-label': !session ? t('session.start') : onBreak || isPaused(session) ? t('session.backToIt') : t('session.break'),
     onPointerDown: (e: PointEvent<HTMLDivElement>) => {
       if (e.button !== 0) return
-      drag.current = { x: e.clientX, y: e.clientY, t: Date.now(), dx: 0, dy: 0, asleep: !!session && asleep() }
+      drag.current = { x: e.clientX, y: e.clientY, t: Date.now(), dx: 0, dy: 0, axis: null, asleep: !!session && asleep() }
       e.currentTarget.setPointerCapture(e.pointerId)
     },
     onPointerMove: (e: PointEvent<HTMLDivElement>) => {
@@ -970,10 +929,16 @@ export function Home({
       if (!d || d.asleep) return
       d.dx = e.clientX - d.x
       d.dy = e.clientY - d.y
+      if (!d.axis) {
+        if (Math.max(Math.abs(d.dx), Math.abs(d.dy)) < 8) return
+        d.axis = Math.abs(d.dx) > Math.abs(d.dy) ? 'x' : 'y'
+      }
+      if (d.axis === 'y') {
+        if (session && !settling && !hold.current && !switching.current) pullTo(d.dy)
+        return
+      }
       const rail = railEl.current
-      if (!session || settling || Math.abs(d.dx) < 8 || Math.abs(d.dx) <= Math.abs(d.dy)) return
-      if (!strip) return void loadStrip()
-      if (!rail) return
+      if (settling || !laneReady() || !rail) return
       showDots(true)
       gsap.killTweensOf(rail)
       gsap.set(rail, { x: railX(slotIndex, d.dx, slotCount, boxWidth()) })
@@ -982,24 +947,29 @@ export function Home({
       const d = drag.current
       drag.current = null
       if (!d || d.asleep) return
-      if (Math.abs(d.dx) < 8 && Math.abs(d.dy) < 8) return tap()
-      if (!session || settling) return
-      if (Math.abs(d.dx) > Math.abs(d.dy)) {
-        if (!strip) return
-        showDots()
-        void switchTo(slotAfter(slotIndex, d.dx, Date.now() - d.t < 300, slotCount))
-      } else if (d.dy >= 70) void finishSession()
+      if (!d.axis) return tap()
+      if (d.axis === 'y') {
+        const pulled = faceBox.current?.dataset.pull !== undefined
+        letGo()
+        if (!pulled) return
+        if (d.dy >= PULL) void finishSession()
+        else if (d.dy <= -PULL) stop()
+        return
+      }
+      if (settling || !lane) return
+      showDots()
+      moveTo(slotAfter(slotIndex, d.dx, Date.now() - d.t < 300, slotCount))
     },
     onPointerCancel: () => {
       drag.current = null
+      letGo()
       snapTo(slotIndex)
     },
     onKeyDown: (e: KeyEvent<HTMLDivElement>) => {
       if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
-        if (session && !strip) void loadStrip()
-        if (!session || !strip) return
+        if (settling || !laneReady()) return
         e.preventDefault()
-        void switchTo(slotIndex + (e.key === 'ArrowRight' ? 1 : -1))
+        moveTo(slotIndex + (e.key === 'ArrowRight' ? 1 : -1))
       } else if (e.key === 'Escape') {
         if (!session) return
         e.preventDefault()
@@ -1013,9 +983,8 @@ export function Home({
     // A horizontal wheel is a drag with no finger: it gathers until it would snap.
     onWheel: (e: WheelEv<HTMLDivElement>) => {
       const rail = railEl.current
-      if (!session || settling || asleep() || Math.abs(e.deltaX) <= Math.abs(e.deltaY)) return
-      if (!strip) return void loadStrip()
-      if (!rail) return
+      if (settling || (session && asleep()) || Math.abs(e.deltaX) <= Math.abs(e.deltaY)) return
+      if (!laneReady() || !rail) return
       const w = wheel.current
       w.dx -= e.deltaX
       window.clearTimeout(w.timer)
@@ -1023,7 +992,7 @@ export function Home({
       if (Math.abs(w.dx) >= 60) {
         const target = slotIndex + (w.dx < 0 ? 1 : -1)
         w.dx = 0
-        void switchTo(target)
+        moveTo(target)
         showDots()
         return
       }
@@ -1079,6 +1048,17 @@ export function Home({
       .then((r) => setRounds(r.rounds))
       .catch(() => {})
   }, [sessionKey, refresh])
+
+  // The pointer moved on past a segment that closed as done, here or on another
+  // client: the face plays the finish. Undo moves it back, which plays nothing.
+  const lastSegment = useRef<{ session: number; segment: number } | null>(null)
+  useLayoutEffect(() => {
+    const seg = session ? openSegment(session) : null
+    const prev = lastSegment.current
+    lastSegment.current = session && seg ? { session: session.id, segment: seg.id } : null
+    if (!session || !seg || !prev || prev.session !== session.id || seg.id <= prev.segment) return
+    if (session.segments.find((g) => g.id === prev.segment)?.outcome === 'done') playTaskDone()
+  }, [sessionKey])
 
   useLayoutEffect(() => {
     const face = faceBox.current
@@ -1158,6 +1138,12 @@ export function Home({
     if (!session && !settling) setStrip(null)
   }, [sessionKey, settling, landing])
 
+  useEffect(() => {
+    if (sessionKey) setPick(null)
+  }, [sessionKey])
+
+  useEffect(() => setPick(null), [refresh])
+
   useLayoutEffect(() => {
     const rail = railEl.current
     if (!rail) return
@@ -1167,7 +1153,7 @@ export function Home({
     place()
     addEventListener('resize', place)
     return () => removeEventListener('resize', place)
-  }, [slotIndex, !!strip, sessionKey])
+  }, [slotIndex, !!lane, sessionKey])
 
   // ── the wait ─────────────────────────────────────────────────
   const from = waitStart(visible, now)
@@ -1242,6 +1228,19 @@ export function Home({
   const startHint = !settling && hintShown('start')
 
   // Slot 0 is Work time, then the queue; the one landed on is the session itself.
+  // The session's whole clock, once it has run over more than one task.
+  const totalLine = (s: FocusSession) => {
+    if ((s.segments?.length ?? 0) < 2) return null
+    const [before, after] = t('session.inAll', { t: '\u0000' }).split('\u0000')
+    return (
+      <div className="gauge-sub total">
+        {before}
+        <NowCounter startedAt={effectiveStart(s)} durationSec={0} mode="elapsed" pausedAt={pausedAt(s)} />
+        {after}
+      </div>
+    )
+  }
+
   const slot = (s: FocusSession, i: number) => {
     const entry = strip && i > 0 ? strip.items[i - 1] : null
     const mark = hairline(entry?.reason)
@@ -1253,15 +1252,21 @@ export function Home({
           {sessionNum(s, mobile ? 64 : 76)}
           <div className="gauge-name" style={{ fontSize: u(mobile ? 20 : 22) }}><Atoms text={titleOf(s)} /></div>
           {sub && <div className={subClass(s)}><Atoms text={sub} /></div>}
+          {totalLine(s)}
         </div>
       )
     }
+    return queueSlot(entry, i, i === strip.index)
+  }
+
+  const queueSlot = (entry: QueueEntry | null, i: number, now: boolean) => {
+    const mark = hairline(entry?.reason)
     const category = entry?.task.category ?? ''
     const leaf = entry && entryLeaf(entry)
     const name = entry ? withoutCategory(leaf?.name ?? entry.task.title, category) : workTime().title
     const sub = entry ? withoutCategory(leaf?.of ?? firstLine(entry.task.notes), category) : ''
     return (
-      <div key={i} className={`slot${i === strip.index ? ' now' : ''}`} aria-hidden="true">
+      <div key={i} className={`slot${now ? ' now' : ''}`} aria-hidden="true">
         {mark && <i className={`mark ${mark}`} />}
         <div className="slot-gap" style={{ height: u(mobile ? 64 : 76) }} />
         <div className="slot-name" style={{ fontSize: u(mobile ? 20 : 22) }}>{name}</div>
@@ -1275,7 +1280,7 @@ export function Home({
       <div ref={faceBox} className={`circle-face${onBreak ? ' resting' : ''}`} style={{ width: u(faceSize), height: u(faceSize) }} {...surface}>
         <Circle
           size={faceSize}
-          fracAt={landing ? undefined : shown.leaf_count && shown.leaf_index ? stepFracAt(shown) : sessionFracAt(shown)}
+          fracAt={landing ? undefined : sessionFracAt(shown)}
           drain={onBreak}
           breathe
           paused={isPaused(shown)}
@@ -1283,12 +1288,20 @@ export function Home({
           fill={fillEl}
           track={trackEl}
         >
-          <div className="strip">
+          <div ref={stripEl} className="strip">
             <div ref={railEl} className="rail">
               {Array.from({ length: slotCount }, (_, i) => slot(shown, i))}
             </div>
           </div>
         </Circle>
+        <div className="pull-cue done" aria-hidden="true">
+          <svg viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5" /></svg>
+          <span>{t('session.pullDone')}</span>
+        </div>
+        <div className="pull-cue stop" aria-hidden="true">
+          <svg viewBox="0 0 24 24"><rect x="6.5" y="6.5" width="11" height="11" rx="1.8" /></svg>
+          <span>{t('session.pullStop')}</span>
+        </div>
         <svg className={`pause-glyph${isPaused(shown) ? ' on' : ''}`} viewBox="0 0 24 24" aria-hidden="true">
           <rect x="6" y="5" width="4" height="14" rx="1.2" /><rect x="14" y="5" width="4" height="14" rx="1.2" />
         </svg>
@@ -1301,17 +1314,28 @@ export function Home({
           </div>
         )}
       </div>
-      {session && (popButton || isPaused(session)) && (
-        <div className="face-controls">
-          {stopButton(session)}
-          {popButton}
-        </div>
-      )}
+      {session && isPaused(session) && <div className="face-controls">{stopButton(session)}</div>}
       {breakSheet}
     </div>
   ) : (
     <div key="rest" className="home-face">
-      {rest && !prefs.showArc ? (
+      {pick ? (
+        <div ref={faceBox} className="circle-face idle picking" style={{ width: u(faceSize), height: u(faceSize) }} {...surface}>
+          <Circle size={faceSize} hold={hold} fill={fillEl} track={trackEl}>
+            <div className="strip">
+              <div ref={railEl} className="rail">
+                {Array.from({ length: slotCount }, (_, i) => queueSlot(i > 0 ? pick.items[i - 1] : null, i, i === pick.index))}
+              </div>
+            </div>
+          </Circle>
+          <p className="face-hint under">{t('hint.pick')}</p>
+          <div ref={dotsEl} className="strip-dots" aria-hidden="true">
+            {Array.from({ length: slotCount }, (_, i) => (
+              <i key={i} className={[i === 0 ? 'ring' : '', i === pick.index ? 'now' : ''].filter(Boolean).join(' ')} />
+            ))}
+          </div>
+        </div>
+      ) : rest && !prefs.showArc ? (
         <div ref={faceBox} className="circle-face idle bare" {...surface}>
           <div className="home-text">
             <div className="home-title"><Atoms text={rest.name} /></div>
@@ -1356,7 +1380,6 @@ export function Home({
           </Gauge>
           {pauseButton(session)}
           {stopButton(session)}
-          {popButton}
         </div>
       </div>
     ) : (
@@ -1371,7 +1394,6 @@ export function Home({
         {doneButton}
         {pauseButton(session)}
         {stopButton(session)}
-        {popButton}
       </div>
     )
   ) : next && facts ? (

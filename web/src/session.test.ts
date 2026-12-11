@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest'
-import { quickStop, widgetClock, type FocusSession } from './session'
+import { doneCount, quickStop, sessionKey, timeByTask, widgetClock, type FocusSession } from './session'
 
 const started = (iso: string, o: Partial<FocusSession> = {}): FocusSession =>
   ({ id: 1, title: 'Read', started_at: iso, paused_at: null, paused_ms: 0, ...o }) as unknown as FocusSession
@@ -34,4 +34,28 @@ test('the widget clock times a pomodoro by its phase and a plain session by its 
     start: at('2026-09-30T12:00:02Z'), total: 1800, pomodoro: false, onBreak: false, prefer: 'remaining', pausedAt: at('2026-09-30T12:10:00Z'), workSec: null, breakSec: null,
     title: 'Read', round: null, sessionStart: at('2026-09-30T12:00:02Z'),
   })
+})
+
+const seg = (o: Record<string, unknown>) => ({ id: 1, task_id: null, leaf_id: null, title: 'x', planned_min: null, from_ms: 0, to_ms: null, outcome: null, ...o })
+
+test('the widget times the current task from its segment and the session from its start', () => {
+  const s = started('2026-09-30T12:00:00Z', { mode: 'single', planned_min: 15, paused_ms: 5000, task_from_ms: 1_800_000, leaf_id: 7 })
+  const c = widgetClock(s, 'elapsed')
+  expect(c.start).toBe(at('2026-09-30T12:30:05Z'))
+  expect(c.total).toBe(900)
+  expect(c.sessionStart).toBe(at('2026-09-30T12:00:05Z'))
+})
+
+test('time per task is the sum of its segments, the open one running to now', () => {
+  const s = started('2026-09-30T12:00:00Z', {
+    paused_at: '2026-09-30T12:40:00Z',
+    segments: [
+      seg({ id: 1, task_id: 3, leaf_id: 4, from_ms: 0, to_ms: 600_000, outcome: 'done' }),
+      seg({ id: 2, task_id: 9, leaf_id: 9, from_ms: 600_000, to_ms: 900_000, outcome: 'moved' }),
+      seg({ id: 3, task_id: 3, leaf_id: 4, from_ms: 900_000 }),
+    ],
+  })
+  expect(timeByTask(s)).toEqual(new Map([[4, 600_000 + 1_500_000], [9, 300_000]]))
+  expect(doneCount(s)).toBe(1)
+  expect(sessionKey(s)).toBe('1@2026-09-30T12:00:00Z#3')
 })

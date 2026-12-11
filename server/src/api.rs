@@ -88,6 +88,9 @@ pub fn router(state: AppState) -> Router {
         .route("/api/sessions/{id}/resume", post(work_session_resume))
         .route("/api/sessions/{id}/advance", post(work_session_advance))
         .route("/api/sessions/{id}/skip_break", post(work_session_skip_break))
+        .route("/api/sessions/{id}/point", post(work_session_point))
+        .route("/api/sessions/{id}/done", post(work_session_done))
+        .route("/api/sessions/{id}/undo", post(work_session_undo))
         .route("/api/ws", get(ws_connect))
         .route("/api/call/ws", get(call_ws))
         .route("/api/push/subscribe", post(push_subscribe))
@@ -3248,8 +3251,12 @@ async fn work_session_start(
         },
         jiff::Timestamp::now(),
     );
+    drop(conn);
     match started {
-        Ok(session) => Json(session).into_response(),
+        Ok(session) => {
+            state.hub.broadcast_changed(user.id);
+            Json(session).into_response()
+        }
         Err(crate::work::StartError::Invalid(m)) => {
             (StatusCode::UNPROCESSABLE_ENTITY, Json(serde_json::json!({ "error": m })))
                 .into_response()
@@ -3291,8 +3298,12 @@ async fn work_session_end(
         &req.outcome,
         now,
     );
+    drop(conn);
     match ended {
-        Ok(ended) => Json(serde_json::json!({ "ended": ended })).into_response(),
+        Ok(ended) => {
+            state.hub.broadcast_changed(user.id);
+            Json(serde_json::json!({ "ended": ended })).into_response()
+        }
         Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     }
 }
@@ -3310,13 +3321,27 @@ fn session_reply<E>(
     }
 }
 
+/// `session_reply`, telling the user's other clients the Now state moved.
+fn session_moved<E>(
+    state: &AppState,
+    user_id: i64,
+    moved: Result<Option<crate::work::Session>, E>,
+) -> axum::response::Response {
+    if matches!(moved, Ok(Some(_))) {
+        state.hub.broadcast_changed(user_id);
+    }
+    session_reply(moved)
+}
+
 async fn work_session_pause(
     user: CurrentUser,
     State(state): State<AppState>,
     Path(id): Path<i64>,
 ) -> impl IntoResponse {
     let conn = state.db();
-    session_reply(crate::work::pause(&conn, &state.config_dir, user.id, id, jiff::Timestamp::now()))
+    let moved = crate::work::pause(&conn, &state.config_dir, user.id, id, jiff::Timestamp::now());
+    drop(conn);
+    session_moved(&state, user.id, moved)
 }
 
 async fn work_session_resume(
@@ -3325,7 +3350,9 @@ async fn work_session_resume(
     Path(id): Path<i64>,
 ) -> impl IntoResponse {
     let conn = state.db();
-    session_reply(crate::work::resume(&conn, &state.config_dir, user.id, id, jiff::Timestamp::now()))
+    let moved = crate::work::resume(&conn, &state.config_dir, user.id, id, jiff::Timestamp::now());
+    drop(conn);
+    session_moved(&state, user.id, moved)
 }
 
 #[derive(Deserialize, Default)]
@@ -3335,12 +3362,16 @@ struct SessionAdvance {
     leaf_id: Option<i64>,
 }
 
-fn leaf_reply(moved: Result<Option<crate::work::Session>, crate::work::StartError>) -> axum::response::Response {
+fn leaf_reply(
+    state: &AppState,
+    user_id: i64,
+    moved: Result<Option<crate::work::Session>, crate::work::StartError>,
+) -> axum::response::Response {
     match moved {
         Err(crate::work::StartError::Invalid(m)) => {
             (StatusCode::UNPROCESSABLE_ENTITY, Json(serde_json::json!({ "error": m }))).into_response()
         }
-        other => session_reply(other),
+        other => session_moved(state, user_id, other),
     }
 }
 
@@ -3361,7 +3392,54 @@ async fn work_session_advance(
         }
     };
     let conn = state.db();
-    leaf_reply(crate::work::advance_leaf(&conn, user.id, id, req.leaf_id, jiff::Timestamp::now()))
+    let moved = crate::work::advance_leaf(&conn, user.id, id, req.leaf_id, jiff::Timestamp::now());
+    drop(conn);
+    leaf_reply(&state, user.id, moved)
+}
+
+/// Rests the running session's pointer on another task, keeping its clock.
+async fn work_session_point(
+    user: CurrentUser,
+    State(state): State<AppState>,
+    Path(id): Path<i64>,
+    Json(req): Json<NewWorkSession>,
+) -> impl IntoResponse {
+    let conn = state.db();
+    let to = crate::work::NewSession {
+        task_id: req.task_id,
+        leaf_id: req.leaf_id,
+        event_id: req.event_id,
+        title: req.title,
+        planned_min: req.planned_min,
+        notes: req.notes,
+    };
+    let moved = crate::work::point(&conn, user.id, id, &to, jiff::Timestamp::now());
+    drop(conn);
+    leaf_reply(&state, user.id, moved)
+}
+
+/// Done: the current task is finished and the pointer moves on to the next.
+async fn work_session_done(
+    user: CurrentUser,
+    State(state): State<AppState>,
+    Path(id): Path<i64>,
+) -> impl IntoResponse {
+    let conn = state.db();
+    let moved = crate::work::done(&conn, &state.config_dir, user.id, &user.username, id, jiff::Timestamp::now());
+    drop(conn);
+    session_moved(&state, user.id, moved)
+}
+
+/// Takes back the last Done while nothing has moved since; 422 otherwise.
+async fn work_session_undo(
+    user: CurrentUser,
+    State(state): State<AppState>,
+    Path(id): Path<i64>,
+) -> impl IntoResponse {
+    let conn = state.db();
+    let moved = crate::work::undo(&conn, user.id, id);
+    drop(conn);
+    leaf_reply(&state, user.id, moved)
 }
 
 async fn work_session_skip_break(
@@ -3372,10 +3450,7 @@ async fn work_session_skip_break(
     let conn = state.db();
     let skipped = crate::work::skip_break(&conn, &state.config_dir, user.id, id, jiff::Timestamp::now());
     drop(conn);
-    if matches!(skipped, Ok(Some(_))) {
-        state.hub.broadcast_changed(user.id);
-    }
-    session_reply(skipped)
+    session_moved(&state, user.id, skipped)
 }
 
 async fn work_session_open(user: CurrentUser, State(state): State<AppState>) -> impl IntoResponse {

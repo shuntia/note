@@ -102,6 +102,35 @@ export function phaseLengthSec(s: FocusSession): number | null {
   return min === null ? null : min * 60
 }
 
+// What is on the face: the session and the segment its pointer rests on.
+export const sessionKey = (s: FocusSession) => `${s.id}@${s.started_at}#${openSegment(s)?.id ?? 0}`
+
+export const openSegment = (s: FocusSession) => s.segments?.at(-1) ?? null
+
+// Tasks this session has finished, for the beads.
+export const doneCount = (s: FocusSession): number => (s.segments ?? []).filter((g) => g.outcome === 'done').length
+
+// When the current task began on the session's clock: its time is the clock's since then.
+export function taskStart(s: FocusSession): number {
+  return effectiveStart(s) + (s.task_from_ms ?? 0)
+}
+
+export function taskElapsedSec(s: FocusSession): number {
+  return since(s, taskStart(s))
+}
+
+// Time on each task, from the segment log; the open segment runs to now.
+export function timeByTask(s: FocusSession): Map<number, number> {
+  const now = elapsedSec(s) * 1000
+  const out = new Map<number, number>()
+  for (const g of s.segments ?? []) {
+    const node = g.leaf_id ?? g.task_id
+    if (node === null) continue
+    out.set(node, (out.get(node) ?? 0) + Math.max(0, (g.to_ms ?? now) - g.from_ms))
+  }
+  return out
+}
+
 // What the desktop's floating widget needs to keep the session's time on its own.
 export type WidgetClock = {
   start: number
@@ -121,7 +150,7 @@ export type WidgetClock = {
 export function widgetClock(s: FocusSession, prefer: CounterMode): WidgetClock {
   const pomodoro = s.mode === 'pomodoro'
   return {
-    start: pomodoro ? phaseStart(s) : effectiveStart(s),
+    start: pomodoro ? phaseStart(s) : taskStart(s),
     total: pomodoro ? phaseLengthSec(s) : plannedSec(s),
     pomodoro,
     onBreak: pomodoro && s.phase === 'break',

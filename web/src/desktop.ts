@@ -15,7 +15,7 @@ export type ShellSettings = {
   // The launcher's bind is held by another app.
   launcherTaken?: boolean
 }
-export type WidgetAction = 'pause' | 'resume' | 'skipBreak' | 'stop'
+export type WidgetAction = 'pause' | 'resume' | 'skipBreak' | 'stop' | 'done'
 export type ShellAbout = { version: string; server: string | null }
 export type RingAction = 'answer' | 'decline'
 // `status` is the OS's own say over the mic where it keeps one; `settings` is whether its privacy page can be opened.
@@ -37,7 +37,6 @@ export type NoteDesktop = {
   bind?(action: DesktopAction, accel: string | null): Promise<{ ok: boolean; settings: ShellSettings } | null>
   changeServer?(): void
   inCall?(on: boolean): void
-  widget?(): void
   widgetClock?(clock: WidgetClock | null): void
   onWidgetAction?(fn: (action: WidgetAction) => void): () => void
   shown?(): Promise<boolean | null>

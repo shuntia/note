@@ -467,6 +467,12 @@ export const api = {
     }),
   skipBreak: (id: number) =>
     request<WorkSession>(`/api/sessions/${id}/skip_break`, { method: 'POST' }),
+  // Rests the running session on another task, keeping its clock.
+  pointWorkSession: (id: number, fields: SessionStart) =>
+    request<WorkSession>(`/api/sessions/${id}/point`, { method: 'POST', body: JSON.stringify(fields) }),
+  // Finishes the current task and moves on to the next; `undoWorkSession` takes the last one back.
+  doneWorkSession: (id: number) => request<WorkSession>(`/api/sessions/${id}/done`, { method: 'POST' }),
+  undoWorkSession: (id: number) => request<WorkSession>(`/api/sessions/${id}/undo`, { method: 'POST' }),
   // `discard` deletes a session younger than a minute instead of ending it.
   endWorkSession: (id: number, outcome: 'done' | 'stopped', discard = false) =>
     request<{ ended: number | null }>(`/api/sessions/${id}/end`, {

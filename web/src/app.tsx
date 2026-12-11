@@ -30,7 +30,7 @@ import { startPresence } from './presence'
 import { readSession, stillEnding, widgetClock, writeSession, type FocusSession } from './session'
 import { notify, Toaster, type ToastAction } from './toast'
 import type { Me, SessionStart } from './types'
-import { Home, stopSession } from './views/Home'
+import { finishTask, Home, stopSession } from './views/Home'
 import { connectEvents, onCallFrame } from './ws'
 import { deviceZone, zoneChange } from './zone'
 import './styles/shell.css'
@@ -289,12 +289,17 @@ export function App() {
     return () => window.removeEventListener('focus', syncSession)
   }, [me, syncSession])
 
+  const sessionNow = useRef(session)
+  sessionNow.current = session
+
   // A session takes the screen from wherever it was started, so Today comes with it.
+  // One already running keeps its clock and rests its pointer on the new task.
   const startSession = useCallback(
     async (fields: SessionStart) => {
       go('today')
+      const open = sessionNow.current
       try {
-        putSession(await api.startWorkSession(fields))
+        putSession(await (open ? api.pointWorkSession(open.id, fields) : api.startWorkSession(fields)))
       } catch {
         notify(t('session.startFailed'))
       }
@@ -307,14 +312,13 @@ export function App() {
     desktop()?.widgetClock?.(session ? widgetClock(session, readPrefs().counter) : null)
   }, [session])
 
-  const sessionNow = useRef(session)
-  sessionNow.current = session
   useEffect(
     () =>
       desktop()?.onWidgetAction?.((action) => {
         const s = sessionNow.current
         if (!s) return
         if (action === 'stop') return stopSession(s, putSession, onChanged, notify)
+        if (action === 'done') return void finishTask(s, putSession, onChanged, notify)
         const call =
           action === 'pause' ? api.pauseWorkSession : action === 'resume' ? api.resumeWorkSession : api.skipBreak
         call(s.id)

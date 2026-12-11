@@ -8,7 +8,7 @@
   :root {
     --fg: #f0e8de; --dim: rgba(240, 232, 222, 0.62); --ground: rgba(30, 42, 50, 0.42); --ground-wide: rgba(30, 42, 50, 0.88);
     --track: rgba(240, 232, 222, 0.18); --sun: oklch(86% 0.18 84); --rest: oklch(76% 0.15 150); --over: #e8871e;
-    --stop: oklch(62% 0.13 28 / 0.55);
+    --done: oklch(74% 0.17 150);
     --ease: cubic-bezier(0.22, 1, 0.36, 1);
     /* How much of the 504px strip stays clipped away from its far end in each stage. */
     --hide: 396px;
@@ -58,11 +58,22 @@
 
   .cap {
     left: 0; width: 78px; align-items: center; padding-right: 6px; box-sizing: border-box;
-    border: 0; background: var(--stop); color: var(--fg); cursor: pointer; font: inherit;
+    border: 0; background: transparent; color: var(--dim); cursor: pointer; font: inherit;
+    transition: color 160ms ease, background-color 160ms ease;
   }
   .side-right .cap { left: auto; right: 0; padding: 0 0 0 6px; }
-  .cap:hover { background: oklch(62% 0.15 28 / 0.8); }
-  .cap svg { width: 16px; height: 16px; stroke: currentColor; stroke-width: 2.2; stroke-linecap: round; fill: none; }
+  .cap:hover { color: var(--fg); background: rgba(240, 232, 222, 0.08); }
+  .cap svg { width: 14px; height: 14px; fill: currentColor; }
+
+  /* The ring's open bottom: a chord-cut segment that finishes the task. */
+  .finish { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; pointer-events: none; }
+  #seg { fill: var(--done); opacity: 0; transition: opacity 180ms ease; }
+  #check { fill: none; stroke: #10251a; stroke-width: 2.6; stroke-linecap: round; stroke-linejoin: round; opacity: 0; transition: opacity 180ms ease; }
+  .wide #seg { opacity: 0.32; }
+  .wide #check { opacity: 0.7; }
+  .face.aim #seg { opacity: 0.95; }
+  .face.aim #check { opacity: 1; }
+  .face.aim #time { opacity: 0.7; }
 
   .controls { display: flex; gap: 4px; }
   .controls button {
@@ -77,7 +88,7 @@
 <body>
 <div class="widget">
   <div class="strip">
-  <button class="cap" id="stop"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 3.5l9 9M12.5 3.5l-9 9" /></svg></button>
+  <button class="cap" id="stop"><svg viewBox="0 0 16 16" aria-hidden="true"><rect x="2" y="2" width="12" height="12" rx="2" /></svg></button>
   <div class="details">
     <div class="sub" id="more"></div>
     <div class="controls">
@@ -97,6 +108,10 @@
         <circle id="fill" cx="54" cy="54" r="46" />
       </g>
     </svg>
+    <svg class="finish" viewBox="0 0 108 108" aria-hidden="true">
+      <path id="seg" d="" />
+      <path id="check" d="M48 86.5l4.2 4.2 8-8" />
+    </svg>
     <span id="time"></span>
   </div>
 </div>
@@ -114,7 +129,12 @@
   const REACH_AT = 210
   // Matches the strip's clip-path transition, so the window's shape shrinks only once the strip is shut.
   const SHUT_MS = 400
+  // The finish segment is the disc below the chord joining the arc's two ends, at 30° and 150°.
+  const R = 46
+  const CHORD_Y = 54 + R * Math.sin(Math.PI / 6)
+  const CHORD_X = R * Math.cos(Math.PI / 6)
   $('track').setAttribute('stroke-dasharray', `${SPAN} ${C}`)
+  $('seg').setAttribute('d', `M${54 + CHORD_X} ${CHORD_Y}A${R} ${R} 0 0 1 ${54 - CHORD_X} ${CHORD_Y}Z`)
   let clock = null
   let words = { lang: 'en' }
   let side = location.hash === '#right' ? 'right' : 'left'
@@ -170,7 +190,7 @@
     else if (total !== null && clock.prefer === 'remaining') shown = total - elapsed
     setText(time, fmt(shown))
     arc(total ? Math.min(1, (now - start) / (total * 1000)) : 0, onBreak)
-    const cls = ['face', onBreak && 'rest', over && 'over', paused && 'paused'].filter(Boolean).join(' ')
+    const cls = ['face', onBreak && 'rest', over && 'over', paused && 'paused', aiming && 'aim'].filter(Boolean).join(' ')
     if (face.className !== cls) face.className = cls
 
     setText($('title'), typeof clock.title === 'string' ? clock.title : '')
@@ -239,6 +259,24 @@
 
   // ── the disc: a click pauses or resumes, a drag moves ──
   let grab = null
+  let aiming = false
+
+  function onSegment(e) {
+    const box = face.getBoundingClientRect()
+    const x = ((e.clientX - box.left) / box.width) * 108 - 54
+    const y = ((e.clientY - box.top) / box.height) * 108
+    return y > CHORD_Y && Math.hypot(x, y - 54) <= 54
+  }
+
+  function aim(on) {
+    if (aiming === on) return
+    aiming = on
+    face.removeAttribute('title')
+    if (on) face.title = say('widgetDone')
+    paint()
+  }
+
+  face.addEventListener('pointerleave', () => aim(false))
   face.addEventListener('pointerdown', (e) => {
     if (e.button !== 0) return
     face.setPointerCapture(e.pointerId)
@@ -246,10 +284,12 @@
     dragging = false
   })
   face.addEventListener('pointermove', (e) => {
+    if (!grab || !dragging) aim(onSegment(e))
     if (!grab) return
     if (!dragging && Math.hypot(e.screenX - grab.x, e.screenY - grab.y) < 4) return
     if (!dragging) {
       dragging = true
+      aim(false)
       document.body.classList.remove('wide', 'reach')
       window.noteWidget.drag('start', grab.x, grab.y)
     }
@@ -259,7 +299,10 @@
     if (!grab) return
     grab = null
     if (dragging) window.noteWidget.drag('end', e.screenX, e.screenY)
-    else togglePause()
+    else if (onSegment(e)) {
+      aim(false)
+      window.noteWidget.act('done')
+    } else togglePause()
     dragging = false
   })
   face.addEventListener('pointercancel', (e) => {
