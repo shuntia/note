@@ -13,6 +13,7 @@ contextBridge.exposeInMainWorld('noteDesktop', {
   ringStop: () => ipcRenderer.send('desktop:ringStop'),
   onRingAction: (fn) => listen('desktop:ringAction', fn, (action) => (action === 'answer' ? 'answer' : 'decline')),
   show: () => ipcRenderer.send('desktop:show'),
+  attention: () => ipcRenderer.send('desktop:attention'),
   settings: () => ipcRenderer.invoke('desktop:settings'),
   set: (key, on) => ipcRenderer.invoke('desktop:set', key, on),
   bind: (action, accel) => ipcRenderer.invoke('desktop:bind', action, accel),

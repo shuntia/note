@@ -29,6 +29,7 @@ import { prefsFrom, readPrefs, writePrefs } from './prefs'
 import { startPresence } from './presence'
 import { readSession, stillEnding, widgetClock, writeSession, type FocusSession } from './session'
 import { notify, Toaster, type ToastAction } from './toast'
+import type { NowNoticeItem } from './nownotice'
 import type { Me, SessionStart } from './types'
 import { finishTask, Home, stopSession } from './views/Home'
 import { connectEvents, onCallFrame } from './ws'
@@ -94,6 +95,8 @@ const NAV: { id: NavTab; label: Key }[] = [
 // it has faded, so nothing in it is torn down mid-transition.
 type Layer = { id: number; tab: Tab }
 
+let noticeSeq = 0
+
 export function App() {
   // undefined = session check in flight; null = signed out
   const [me, setMe] = useState<Me | null | undefined>(undefined)
@@ -109,11 +112,14 @@ export function App() {
   const [talkPrefill, setTalkPrefill] = useState<string | null>(null)
   // A thread to land on, with a nonce so the same thread can be asked for twice.
   const [talkOpen, setTalkOpen] = useState<{ id: number; at: number } | null>(null)
+  const [nowNotice, setNowNotice] = useState<NowNoticeItem | null>(null)
   // The cache is what the first paint draws; the server answers a moment later.
   const [session, setSession] = useState<FocusSession | null>(readSession)
   const mobile = useMedia('(max-width: 767.98px)')
 
   const tab = layer.tab
+  const tabNow = useRef(tab)
+  tabNow.current = tab
   const here = useRef(layer)
   here.current = layer
   const layerEls = useRef(new Map<number, HTMLElement>())
@@ -409,10 +415,24 @@ export function App() {
         systemNotice(ev.title, ev.body, thread === null ? undefined : () => openConversation(thread))
       }
       // A check-in (it carries its event) or an urgent ask has its question waiting in
-      // the thread, so the thread is the notice; a session's notices are toasts over
-      // whatever is open.
-      if (ev.conversation_id !== null && (ev.event_id !== null || ev.urgency === 'high')) openConversation(ev.conversation_id)
-      else if (!ev.shown_in_app) notify(ev.body ? `${ev.title} — ${ev.body}` : ev.title)
+      // the thread: it sits under the Now arc, with a toast to reach it from
+      // anywhere else; a session's notices are toasts over whatever is open.
+      const text = ev.body ? `${ev.title} — ${ev.body}` : ev.title
+      const thread = ev.conversation_id
+      if (thread !== null && (ev.event_id !== null || ev.urgency === 'high')) {
+        const item = { id: ++noticeSeq, title: ev.title, body: ev.body, conversationId: thread }
+        setNowNotice(item)
+        desktop()?.attention?.()
+        if (tabNow.current !== 'today') {
+          notify(text, {
+            label: t('nowNotice.open'),
+            run: () => {
+              setNowNotice((n) => (n === item ? null : n))
+              openConversation(thread)
+            },
+          })
+        }
+      } else if (!ev.shown_in_app) notify(text)
       onChanged()
     }, onChanged)
   }, [me, onChanged, openConversation])
@@ -454,6 +474,12 @@ export function App() {
           openConversation={openConversation}
           mobile={mobile}
           armed={!turning}
+          notice={nowNotice}
+          onNoticeOpen={(n) => {
+            setNowNotice(null)
+            openConversation(n.conversationId)
+          }}
+          onNoticeDismiss={() => setNowNotice(null)}
         />
       )
     if (of === 'tasks') return <Tasks.View {...views} />

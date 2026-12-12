@@ -1030,6 +1030,23 @@ input:focus-visible, textarea:focus-visible, select:focus-visible {
 .toast-action:hover { background: color-mix(in oklch, var(--ink) 7%, transparent); }
 .toast-action:focus-visible { outline: 2px solid var(--ring); outline-offset: 1px; }
 @keyframes toast-in { from { opacity: 0; transform: translate(-50%, var(--toast-from)); } }
+/* a message from Note, small in the Now screen's corner until it is opened or fades */
+.now-notice-slot { position: relative; z-index: 2; width: min(22rem, calc(100% - 48px)); }
+.now-notice {
+  width: 100%; padding: 0.4rem 0.75rem; border: 0; border-radius: 0.75rem; background: none;
+  color: var(--quiet); font: inherit; font-size: 0.95rem; line-height: 1.45; text-align: center; cursor: pointer;
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden;
+  transition: color 150ms ease;
+  animation: now-notice-in 420ms cubic-bezier(0.2, 0.7, 0.2, 1) both;
+}
+.now-notice:hover, .now-notice:focus-visible { color: var(--ink); }
+.now-notice.leaving { pointer-events: none; animation: now-notice-out 600ms ease-in both; }
+@keyframes now-notice-in { from { opacity: 0; transform: translateY(14px); } }
+@keyframes now-notice-out { to { opacity: 0; transform: translateY(8px); } }
+@media (prefers-reduced-motion: reduce) {
+  .now-notice { animation-name: now-notice-fade-in; }
+  @keyframes now-notice-fade-in { from { opacity: 0; } }
+}
 @keyframes toast-out { to { opacity: 0; transform: translate(-50%, var(--toast-from)); } }
 @media (max-width: 767.98px) {
   .toast { --toast-from: 8px; top: auto; bottom: calc(1.25rem + env(safe-area-inset-bottom)); }

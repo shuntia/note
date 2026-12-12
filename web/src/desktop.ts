@@ -28,6 +28,8 @@ export type NoteDesktop = {
   ringStop?(): void
   onRingAction?(fn: (action: RingAction) => void): () => void
   show?(): void
+  // Flashes the taskbar entry, or bounces the Dock, while the window is not focused.
+  attention?(): void
   settings?(): Promise<ShellSettings | null>
   set?<K extends 'startAtLogin' | 'nightly' | 'widgetCorner'>(
     key: K,

@@ -317,6 +317,7 @@ export const en = {
   "menu.edit": "Edit",
   "menu.more": "More: {name}",
   "menu.open": "Open",
+  "nowNotice.open": "Open",
   "nav.chat": "Chat",
   "nav.memory": "Memory",
   "nav.settings": "Settings",

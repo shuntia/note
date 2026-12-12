@@ -318,6 +318,7 @@ export const ja: Dict = {
   "menu.edit": "編集",
   "menu.more": "その他: {name}",
   "menu.open": "開く",
+  "nowNotice.open": "開く",
   "nav.chat": "チャット",
   "nav.memory": "記憶",
   "nav.settings": "設定",

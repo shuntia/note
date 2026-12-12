@@ -29,6 +29,7 @@ import { clampStops, clearTimeline, scrollReveal, scrollToY, scrub, travel, type
 import { reducedMotion, useReducedMotion } from '../motion'
 import { rise } from '../motion-gsap'
 import { NowCounter } from '../nowcounter'
+import { NowNotice, type NowNoticeItem } from '../nownotice'
 import { Overflow, type OverflowItem } from '../overflow'
 import { readPrefs } from '../prefs'
 import { dayLineEnd, workDate, workMinutes } from '../workday'
@@ -300,6 +301,9 @@ export function Home({
   openConversation,
   mobile,
   armed,
+  notice,
+  onNoticeOpen,
+  onNoticeDismiss,
 }: {
   session: FocusSession | null
   setSession: (s: FocusSession | null) => void
@@ -313,6 +317,9 @@ export function Home({
   // The shell holds the pin off while a view transition is under way: the layer is
   // transformed then, which no fixed position inside it would survive.
   armed: boolean
+  notice: NowNoticeItem | null
+  onNoticeOpen: (n: NowNoticeItem) => void
+  onNoticeDismiss: () => void
 }) {
   const [day, setDay] = useState<DayView | null>(null)
   // the queue's first task, for when the plan has nothing left; undefined until read
@@ -1275,6 +1282,13 @@ export function Home({
     )
   }
 
+  // The arc stops about three quarters down its square box, so the message tucks up into the open bottom.
+  const noticeEl = notice && (
+    <div className="now-notice-slot" style={{ marginTop: u(-faceSize * 0.2) }}>
+      <NowNotice key={notice.id} notice={notice} onOpen={() => onNoticeOpen(notice)} onDismiss={onNoticeDismiss} />
+    </div>
+  )
+
   const bigFace = shown ? (
     <div className="home-face">
       <div ref={faceBox} className={`circle-face${onBreak ? ' resting' : ''}`} style={{ width: u(faceSize), height: u(faceSize) }} {...surface}>
@@ -1314,6 +1328,7 @@ export function Home({
           </div>
         )}
       </div>
+      {noticeEl}
       {session && isPaused(session) && <div className="face-controls">{stopButton(session)}</div>}
       {breakSheet}
     </div>
@@ -1364,6 +1379,7 @@ export function Home({
           )}
         </div>
       )}
+      {noticeEl}
     </div>
   )
 

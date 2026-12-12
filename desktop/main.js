@@ -995,6 +995,12 @@ ipcMain.on('desktop:show', (event) => {
   if (fromApp(event)) showWindow()
 })
 
+ipcMain.on('desktop:attention', (event) => {
+  if (!fromApp(event) || win.isFocused()) return
+  if (process.platform === 'darwin') app.dock?.bounce('informational')
+  else win.flashFrame(true)
+})
+
 ipcMain.handle('desktop:settings', (event) => (fromApp(event) ? shellSettings() : null))
 
 ipcMain.handle('desktop:bind', (event, action, raw) => {
