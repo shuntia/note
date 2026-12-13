@@ -90,7 +90,12 @@ async fn a_message_from_the_linked_account_is_answered_in_its_dm() {
     assert!(sent.starts_with("PUT /_matrix/client/v3/rooms/%21dm%3At/send/m.room.message/"), "{sent}");
     assert_eq!(
         serde_json::from_str::<serde_json::Value>(sent.split_once("\r\n\r\n").unwrap().1).unwrap(),
-        serde_json::json!({ "msgtype": "m.text", "body": "hello back" })
+        serde_json::json!({
+            "msgtype": "m.text",
+            "body": "hello back",
+            "format": "org.matrix.custom.html",
+            "formatted_body": "<p>hello back</p>",
+        })
     );
     assert!(fake.silent(), "the stranger and the other room get nothing");
     let (via, stamped): (String, bool) = state
@@ -120,7 +125,12 @@ async fn a_failed_turn_is_answered_with_its_reason() {
     let sent = fake.took();
     assert_eq!(
         serde_json::from_str::<serde_json::Value>(sent.split_once("\r\n\r\n").unwrap().1).unwrap(),
-        serde_json::json!({ "msgtype": "m.text", "body": "The AI service is out of credits or over its spend limit." })
+        serde_json::json!({
+            "msgtype": "m.text",
+            "body": "The AI service is out of credits or over its spend limit.",
+            "format": "org.matrix.custom.html",
+            "formatted_body": "<p>The AI service is out of credits or over its spend limit.</p>",
+        })
     );
 }
 
