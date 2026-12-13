@@ -165,8 +165,16 @@ impl MatrixChannel {
         Ok(sent["event_id"].as_str().unwrap_or_default().to_string())
     }
 
+    /// Posts `text` as Markdown: `body` keeps the source for clients that
+    /// show plain text, `formatted_body` carries it rendered.
     pub fn send(&self, room_id: &str, text: &str, kind: Kind) -> Result<String> {
-        self.put_event(room_id, "m.room.message", &serde_json::json!({ "msgtype": kind.msgtype(), "body": text }))
+        let content = serde_json::json!({
+            "msgtype": kind.msgtype(),
+            "body": text,
+            "format": "org.matrix.custom.html",
+            "formatted_body": markdown_html(text),
+        });
+        self.put_event(room_id, "m.room.message", &content)
     }
 
     pub fn react(&self, room_id: &str, event_id: &str, key: &str) -> Result<String> {
@@ -196,6 +204,20 @@ impl MatrixChannel {
         }
         Ok(())
     }
+}
+
+/// Renders Markdown to HTML. Raw HTML in the text is shown as text, never
+/// passed through, and a line break stays a line break as it does in chat.
+fn markdown_html(text: &str) -> String {
+    use pulldown_cmark::{html, Event, Options, Parser};
+    let parser = Parser::new_ext(text, Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH).map(|ev| match ev {
+        Event::Html(s) | Event::InlineHtml(s) => Event::Text(s),
+        Event::SoftBreak => Event::HardBreak,
+        ev => ev,
+    });
+    let mut out = String::new();
+    html::push_html(&mut out, parser);
+    out.trim_end().to_string()
 }
 
 /// The legend under a message that carries buttons: each reaction and what it does.
@@ -391,9 +413,38 @@ mod tests {
         ch.send("!dm:t", "hello", Kind::Notice).unwrap();
         let raw = took(&rx);
         assert!(raw.starts_with("PUT /_matrix/client/v3/rooms/%21dm%3At/send/m.room.message/"), "{raw}");
-        assert_eq!(body_json(&raw), serde_json::json!({ "msgtype": "m.notice", "body": "hello" }));
+        assert_eq!(
+            body_json(&raw),
+            serde_json::json!({
+                "msgtype": "m.notice",
+                "body": "hello",
+                "format": "org.matrix.custom.html",
+                "formatted_body": "<p>hello</p>",
+            })
+        );
         ch.send("!dm:t", "hello", Kind::Text).unwrap();
         assert_eq!(body_json(&took(&rx))["msgtype"], "m.text");
+    }
+
+    #[test]
+    fn markdown_renders_tables_and_strikethrough_and_escapes_raw_html() {
+        let html = markdown_html("**bold** ~~gone~~ <b>raw</b>\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n<script>x</script>");
+        assert!(html.contains("<strong>bold</strong>") && html.contains("<del>gone</del>"), "{html}");
+        assert!(html.contains("<table>") && html.contains("<td>1</td>"), "{html}");
+        assert!(html.contains("&lt;b&gt;raw&lt;/b&gt;") && !html.contains("<b>"), "{html}");
+        assert!(html.contains("&lt;script&gt;") && !html.contains("<script"), "{html}");
+    }
+
+    #[test]
+    fn send_keeps_markdown_in_body_and_html_in_formatted_body() {
+        let (base, rx) = serve(vec![("200 OK", WHOAMI), ("200 OK", SENT)]);
+        let (ch, _tmp) = channel(&base);
+        took(&rx);
+        ch.send("!dm:t", "- *one*\n- two", Kind::Text).unwrap();
+        let sent = body_json(&took(&rx));
+        assert_eq!(sent["body"], "- *one*\n- two");
+        assert_eq!(sent["format"], "org.matrix.custom.html");
+        assert_eq!(sent["formatted_body"], "<ul>\n<li><em>one</em></li>\n<li>two</li>\n</ul>");
     }
 
     fn linked(ch: &MatrixChannel, tmp: &tempfile::TempDir, user_toml: &str) {
@@ -452,10 +503,9 @@ mod tests {
         took(&rx);
         linked(&ch, &tmp, "matrix_send = true\n");
         ch.deliver(1, "aki", &OutboundMessage { actions: Vec::new(), ..checkin() }).unwrap();
-        assert_eq!(
-            body_json(&took(&rx)),
-            serde_json::json!({ "msgtype": "m.notice", "body": "Check-in\nHow is it going?" })
-        );
+        let sent = body_json(&took(&rx));
+        assert_eq!((sent["msgtype"].as_str(), sent["body"].as_str()), (Some("m.notice"), Some("Check-in\nHow is it going?")));
+        assert_eq!(sent["formatted_body"], "<p>Check-in<br />\nHow is it going?</p>");
         let stamped: bool = crate::db_guard(&ch.db)
             .query_row("SELECT matrix_at IS NOT NULL FROM conversations WHERE id = 1", [], |r| r.get(0))
             .unwrap();

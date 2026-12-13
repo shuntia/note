@@ -39,6 +39,7 @@ getrandom = "0.4"
 aes-gcm = { version = "=0.11.1", default-features = false, features = ["aes", "alloc"] }
 webauthn-rs = "0.5"
 urlencoding = "2"
+pulldown-cmark = { version = "0.13.6", default-features = false, features = ["html"] }
 
 [features]
 # Compiles in the admin inspection routes and password-only elevation; never for deploys.
