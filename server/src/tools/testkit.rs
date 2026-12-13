@@ -5,6 +5,17 @@ use super::{dispatch, PreparedVectors, SessionKind, ToolCtx, ToolError};
 use rusqlite::Connection;
 use serde_json::Value;
 
+/// A fixed-offset zone in which it is now around noon, for tests that lay
+/// things a little ahead of the real clock and need them to stay on today.
+pub fn noon_zone() -> String {
+    let utc_hour = i32::from(jiff::Timestamp::now().to_zoned(jiff::tz::TimeZone::UTC).hour());
+    match 12 - utc_hour {
+        0 => "Etc/UTC".to_string(),
+        o if o > 0 => format!("Etc/GMT-{o}"),
+        o => format!("Etc/GMT+{}", -o),
+    }
+}
+
 pub fn env(tz: &str) -> (Connection, tempfile::TempDir) {
     let conn = crate::db::open_memory().unwrap();
     conn.execute("INSERT INTO users (username, pass_hash, role) VALUES ('aki', 'x', 'member')", []).unwrap();

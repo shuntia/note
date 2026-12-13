@@ -475,6 +475,11 @@
 .task-step-title { position: relative; justify-self: start; min-width: 0; }
 .task-step.done { color: var(--faint); }
 .task-step-min { white-space: nowrap; }
+.task-item .task-step .task-more { opacity: 0; }
+.task-item .task-step:hover:not(:has(.task-step:hover)) > .task-step-min .task-more,
+.task-item .task-step:focus-within:not(:has(.task-step:focus-within)) > .task-step-min .task-more,
+.task-item .task-step .task-more[data-open='true'] { opacity: 1; }
+.task-step.working > .task-step-head .task-step-title { color: var(--ink); font-weight: 600; }
 
 .task-done-fold {
   margin-top: 1.25rem;

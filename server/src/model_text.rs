@@ -216,6 +216,14 @@ pub fn more_calendar(l: Lang, rest: usize) -> String {
     }
 }
 
+pub fn ahead_heading(l: Lang) -> &'static str {
+    l.of("# Coming up\n\n", "# この先\n\n")
+}
+
+pub fn classes_label(l: Lang) -> &'static str {
+    l.of("Classes: ", "授業: ")
+}
+
 pub fn plan_heading(l: Lang) -> &'static str {
     l.of("# Today's plan\n\n", "# 今日の予定\n\n")
 }
@@ -570,13 +578,35 @@ pub fn brief_opening(l: Lang, date: jiff::civil::Date) -> String {
     }
 }
 
-pub fn summarize_opening(l: Lang, so_far: Option<&str>) -> String {
-    let ask = l.of("Summarise this conversation.", "この会話を要約してください。");
-    match (l, so_far) {
-        (_, None) => ask.to_string(),
-        (Lang::En, Some(s)) => format!("Summary so far: {s}\n\n{ask}"),
-        (Lang::Ja, Some(s)) => format!("これまでの要約: {s}\n\n{ask}"),
+/// `notes` are the working notes now in force, as (short id, line, until).
+pub fn summarize_opening(
+    l: Lang,
+    today: jiff::civil::Date,
+    so_far: Option<&str>,
+    notes: &[(&str, &str, Option<&str>)],
+) -> String {
+    let mut out = match l {
+        Lang::En => format!("Today: {} {today}\n\n", today.strftime("%A")),
+        Lang::Ja => format!("今日: {today}（{}）\n\n", ["月", "火", "水", "木", "金", "土", "日"][today.weekday().to_monday_zero_offset() as usize]),
+    };
+    if let Some(s) = so_far {
+        out.push_str(l.of("Summary so far: ", "これまでの要約: "));
+        out.push_str(s);
+        out.push_str("\n\n");
     }
+    out.push_str(l.of("Current notes:", "いまのノート:"));
+    if notes.is_empty() {
+        out.push_str(l.of(" none", " なし"));
+    }
+    for (id, line, until) in notes {
+        out.push_str(&format!("\n- [{id}] {line}"));
+        if let Some(u) = until {
+            out.push_str(&format!(" ({} {u})", l.of("until", "期限")));
+        }
+    }
+    out.push_str("\n\n");
+    out.push_str(l.of("Summarise this conversation.", "この会話を要約してください。"));
+    out
 }
 
 pub fn review_opening(l: Lang, week: &str, sunday: jiff::civil::Date, digest: &str) -> String {

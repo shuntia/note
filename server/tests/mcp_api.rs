@@ -254,10 +254,10 @@ async fn tools_list_follows_the_tokens_scope() {
         r.body["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap().to_string()).collect()
     };
     let r = current(&app, &read, "tools/list", json!({})).await;
-    assert_eq!(names(&r), ["task_find", "goal_find", "calendar_find", "day_find", "memory_find", "context_read"]);
+    assert_eq!(names(&r), ["find", "task_find", "goal_find", "calendar_find", "day_find", "memory_find", "context_read"]);
     let r = current(&app, &write, "tools/list", json!({})).await;
     let all = names(&r);
-    assert_eq!(all.first().map(String::as_str), Some("task_find"));
+    assert_eq!(all.first().map(String::as_str), Some("find"));
     assert!(all.contains(&"task_save".to_string()) && all.contains(&"batch".to_string()));
     for gone in ["wake_save", "call_user", "say", "note_save", "context_edit", "timezone_set", "web_search"] {
         assert!(!all.contains(&gone.to_string()), "{gone}");

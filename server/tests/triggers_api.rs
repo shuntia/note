@@ -21,9 +21,33 @@ struct World {
     _cfg: TempDir,
 }
 
+/// The users' zone: a fixed offset in which the suite starts around noon, so
+/// what it lays a little ahead stays on today and inside the hours calls are
+/// taken, whatever time it runs at.
+fn zone_name() -> &'static str {
+    static NAME: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    NAME.get_or_init(|| {
+        let utc_hour = i32::from(jiff::Timestamp::now().to_zoned(jiff::tz::TimeZone::UTC).hour());
+        match 12 - utc_hour {
+            0 => "Etc/UTC".to_string(),
+            o if o > 0 => format!("Etc/GMT-{o}"),
+            o => format!("Etc/GMT+{}", -o),
+        }
+    })
+}
+
+fn zone() -> jiff::tz::TimeZone {
+    jiff::tz::TimeZone::get(zone_name()).unwrap()
+}
+
 async fn world(script: Vec<ChatResponse>) -> World {
     let cfg = common::config_dir();
     let dir = cfg.path().to_path_buf();
+    let defaults = dir.join("defaults/user.toml");
+    let with_zone = std::fs::read_to_string(&defaults)
+        .unwrap()
+        .replace("timezone = \"UTC\"", &format!("timezone = \"{}\"", zone_name()));
+    std::fs::write(&defaults, with_zone).unwrap();
     // The day's own routines stay out of these counts: the template lays nothing.
     std::fs::create_dir_all(dir.join("users/aki/templates")).unwrap();
     std::fs::write(dir.join("users/aki/templates/default.toml"), "events = []\n").unwrap();
@@ -71,10 +95,10 @@ async fn send(
     (status, serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null))
 }
 
-/// This minute in UTC, the users' zone here: a trigger laid for it is due and
-/// not yet late.
+/// This minute in the users' zone: a trigger laid for it is due and not yet
+/// late.
 fn this_minute() -> String {
-    jiff::Timestamp::now().to_zoned(jiff::tz::TimeZone::UTC).strftime("%H:%M").to_string()
+    jiff::Timestamp::now().to_zoned(zone()).strftime("%H:%M").to_string()
 }
 
 /// Brings every waiting trigger forward to this minute, so one sweep fires it
@@ -82,7 +106,7 @@ fn this_minute() -> String {
 /// tomorrow's plan, so the plan moves as well as the time.
 fn make_due(w: &World) {
     let conn = w.state.db.lock().unwrap();
-    let today = jiff::Timestamp::now().to_zoned(jiff::tz::TimeZone::UTC).date();
+    let today = jiff::Timestamp::now().to_zoned(zone()).date();
     let plan = note_server::plan::ensure(&conn, &w.state.config_dir, "aki", 1, today).unwrap();
     conn.execute(
         "UPDATE events SET plan_id = ?1, wall_time = ?2 WHERE kind = 'trigger'",
@@ -246,7 +270,7 @@ async fn a_trigger_whose_reason_settled_itself_is_cancelled_before_any_session_r
                 username: "aki",
                 at: "+60min",
                 prompt: "did the chapter get read?",
-                date: jiff::Timestamp::now().to_zoned(jiff::tz::TimeZone::UTC).date(),
+                date: jiff::Timestamp::now().to_zoned(zone()).date(),
                 cancel: Some(note_server::triggers::Cancel::TaskDone(task_id)),
                 conversation_id: None,
                 work_session_id: None,
@@ -340,10 +364,10 @@ fn lay_the_day(w: &World) {
     std::fs::write(w.state.config_dir.join("users/aki/user.toml"), "day_start = \"00:00\"\n").unwrap();
     let conn = w.state.db.lock().unwrap();
     let noon = jiff::Timestamp::now()
-        .to_zoned(jiff::tz::TimeZone::UTC)
+        .to_zoned(zone())
         .date()
         .at(12, 0, 0, 0)
-        .to_zoned(jiff::tz::TimeZone::UTC)
+        .to_zoned(zone())
         .unwrap()
         .timestamp();
     assert_eq!(note_server::wake::check(&conn, &w.state.config_dir, noon).unwrap().len(), 1);
@@ -417,7 +441,7 @@ impl note_server::channels::WebCalls for LiveWeb {
 
 fn lay_plain(w: &World) {
     let conn = w.state.db.lock().unwrap();
-    let today = jiff::Timestamp::now().to_zoned(jiff::tz::TimeZone::UTC).date();
+    let today = jiff::Timestamp::now().to_zoned(zone()).date();
     let plan = note_server::plan::ensure(&conn, &w.state.config_dir, "aki", 1, today).unwrap();
     note_server::triggers::insert(&conn, plan, &this_minute(), "see how the essay is going", "agent", None, None, None,
         jiff::Timestamp::now()).unwrap();
@@ -511,7 +535,7 @@ async fn a_user_outside_their_day_is_written_to_not_rung() {
 async fn a_free_user_with_the_app_open_gets_the_call_there() {
     let w = world(vec![call("c1", "call_user", CHECK), call("c2", "call_user", CONFIRM)]).await;
     lay_plain(&w);
-    std::fs::write(w.state.config_dir.join("users/aki/user.toml"), "day_start = \"\"\nclose_day_time = \"\"\n").unwrap();
+    std::fs::write(w.state.config_dir.join("users/aki/user.toml"), "day_start = \"\"\nclose_day_time = \"\"\ncalls_until = \"\"\n").unwrap();
     let web = Arc::new(LiveWeb(std::sync::Mutex::default()));
     let state = w.state.clone().with_web_calls(web.clone());
 
@@ -846,7 +870,7 @@ async fn an_ignored_nudge_raises_the_level_the_next_wake_up_reads_and_acting_res
     age_outreach(&w, 60);
     {
         let conn = w.state.db.lock().unwrap();
-        let today = jiff::Timestamp::now().to_zoned(jiff::tz::TimeZone::UTC).date();
+        let today = jiff::Timestamp::now().to_zoned(zone()).date();
         let plan = note_server::plan::ensure(&conn, &w.state.config_dir, "aki", 1, today).unwrap();
         let next = note_server::triggers::insert(&conn, plan, &this_minute(), "the essay again", "agent", None, None, None, jiff::Timestamp::now()).unwrap();
         conn.execute("INSERT INTO event_tasks (event_id, task_id) VALUES (?1, 1)", [next]).unwrap();
@@ -959,7 +983,7 @@ fn lay_to_ring(w: &World, user_toml: &str) {
 #[tokio::test]
 async fn a_trigger_laid_to_ring_rings_a_free_user_with_its_words() {
     let w = world(vec![call("c1", "say", r#"{"text":"ready to talk the essay through?"}"#)]).await;
-    lay_to_ring(&w, "day_start = \"\"\nclose_day_time = \"\"\n");
+    lay_to_ring(&w, "day_start = \"\"\nclose_day_time = \"\"\ncalls_until = \"\"\n");
     let web = Arc::new(LiveWeb(std::sync::Mutex::default()));
     let state = w.state.clone().with_web_calls(web.clone());
 
@@ -1033,7 +1057,7 @@ async fn triggers_due_together_fold_into_one_session_and_one_message() {
     lay_plain(&w);
     {
         let conn = w.state.db.lock().unwrap();
-        let today = jiff::Timestamp::now().to_zoned(jiff::tz::TimeZone::UTC).date();
+        let today = jiff::Timestamp::now().to_zoned(zone()).date();
         let plan = note_server::plan::ensure(&conn, &w.state.config_dir, "aki", 1, today).unwrap();
         note_server::triggers::insert(&conn, plan, &this_minute(), "remind them to call the dentist", "agent", None, None, None,
             jiff::Timestamp::now()).unwrap();
@@ -1053,7 +1077,7 @@ async fn a_trigger_long_past_its_moment_is_dropped_unrun() {
     let w = world(vec![call("c1", "say", r#"{"text":"never sent"}"#)]).await;
     {
         let conn = w.state.db.lock().unwrap();
-        let yesterday = jiff::Timestamp::now().to_zoned(jiff::tz::TimeZone::UTC).date().yesterday().unwrap();
+        let yesterday = jiff::Timestamp::now().to_zoned(zone()).date().yesterday().unwrap();
         let plan = note_server::plan::ensure(&conn, &w.state.config_dir, "aki", 1, yesterday).unwrap();
         note_server::triggers::insert(&conn, plan, "09:00", "see how the essay is going", "agent", None, None, None,
             jiff::Timestamp::now()).unwrap();
@@ -1161,7 +1185,7 @@ async fn a_tidy_up_opens_on_its_brief_lays_nothing_that_stays_and_waits_on_no_qu
     assert_eq!(status, StatusCode::OK, "{body}");
     {
         let conn = w.state.db.lock().unwrap();
-        let today = jiff::Timestamp::now().to_zoned(jiff::tz::TimeZone::UTC).date();
+        let today = jiff::Timestamp::now().to_zoned(zone()).date();
         let plan = note_server::plan::ensure(&conn, &w.state.config_dir, "aki", 1, today).unwrap();
         let prompt = note_server::model_text::chores_prompt(note_server::text::Lang::En);
         note_server::triggers::insert(&conn, plan, &this_minute(), prompt, "chores", None, None, None, jiff::Timestamp::now())
@@ -1179,7 +1203,7 @@ async fn a_tidy_up_opens_on_its_brief_lays_nothing_that_stays_and_waits_on_no_qu
 }
 
 fn today() -> String {
-    jiff::Timestamp::now().to_zoned(jiff::tz::TimeZone::UTC).date().to_string()
+    jiff::Timestamp::now().to_zoned(zone()).date().to_string()
 }
 
 #[tokio::test]
@@ -1197,7 +1221,7 @@ async fn a_wake_up_after_an_unanswered_checkin_starts_fresh_and_names_it_as_igno
     let seen = w.llm.seen();
     assert_eq!(seen.len(), 1);
     let opening = format!("{:?}", seen[0].messages.last().unwrap());
-    let at = earlier.to_zoned(jiff::tz::TimeZone::UTC).strftime("%H:%M").to_string();
+    let at = earlier.to_zoned(zone()).strftime("%H:%M").to_string();
     assert!(opening.contains("Ignored messages:"), "{opening}");
     assert!(opening.contains(&format!("- {at} Morning — how did you sleep?")), "{opening}");
     assert!(

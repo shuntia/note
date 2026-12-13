@@ -46,6 +46,21 @@ fn node() -> Value {
     })
 }
 
+pub fn find() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "query": { "type": "string" },
+            "in": {
+                "type": ["string", "array"],
+                "items": { "type": "string", "enum": ["task", "goal", "calendar", "day", "memory", "chat"] }
+            },
+            "limit": { "type": "integer", "description": "1-20; default 8." }
+        },
+        "required": ["query"]
+    })
+}
+
 pub fn task_find() -> Value {
     json!({
         "type": "object",

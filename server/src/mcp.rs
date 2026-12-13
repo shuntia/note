@@ -473,7 +473,7 @@ mod tests {
     #[test]
     fn a_read_token_is_offered_the_finds_and_the_context_only() {
         let names = |scope| tool_list(scope).iter().map(|t| t["name"].as_str().unwrap().to_string()).collect::<Vec<_>>();
-        assert_eq!(names(Scope::Read), ["task_find", "goal_find", "calendar_find", "day_find", "memory_find", "context_read"]);
+        assert_eq!(names(Scope::Read), ["find", "task_find", "goal_find", "calendar_find", "day_find", "memory_find", "context_read"]);
         let all = names(Scope::Write);
         assert_eq!(all, tools::registry(SessionKind::Mcp));
         assert!(tool_list(Scope::Write).iter().all(|t| t["inputSchema"].is_object() && t.get("input_schema").is_none()));

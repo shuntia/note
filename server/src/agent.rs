@@ -661,6 +661,7 @@ fn run_traced(
         idle_writes: Default::default(),
         idle: Default::default(),
         stop,
+        clock: (now, std::time::Instant::now()),
     };
     let mut lookups = 0;
     let started = std::time::Instant::now();
@@ -1093,9 +1094,17 @@ struct CallEnv<'a> {
     /// Each write since the last one that acted that changed nothing, by tool and arguments, with its result.
     idle: std::cell::RefCell<std::collections::HashMap<String, String>>,
     stop: Option<&'a AtomicBool>,
+    /// The session's `now` and when it began, so its clock runs from the time
+    /// it was given.
+    clock: (jiff::Timestamp, std::time::Instant),
 }
 
 impl CallEnv<'_> {
+    fn now(&self) -> jiff::Timestamp {
+        let elapsed = jiff::SignedDuration::try_from(self.clock.1.elapsed()).unwrap_or_default();
+        self.clock.0.checked_add(elapsed).unwrap_or(self.clock.0)
+    }
+
     fn stopped(&self) -> bool {
         self.stop.is_some_and(|s| s.load(Ordering::Relaxed))
     }
@@ -1177,7 +1186,7 @@ impl CallEnv<'_> {
             let reach = caller.reach(self.user_id);
             let situation = {
                 let conn = crate::db_guard(self.deps.db);
-                call_ops::situation(&conn, self.deps.config_dir, self.username, self.user_id, reach, jiff::Timestamp::now())?
+                call_ops::situation(&conn, self.deps.config_dir, self.username, self.user_id, reach, self.now())?
             };
             let lang = Lang::for_user(self.deps.config_dir, self.username);
             return call_ops::check(&mut self.calls.borrow_mut(), &args, &situation, &self.heard, lang, now);
@@ -2033,6 +2042,7 @@ mod tests {
             idle_writes: Default::default(),
             idle: Default::default(),
             stop: Some(&stop),
+            clock: (now(), std::time::Instant::now()),
         };
         let (content, is_error) = env.run_known("task_save", r#"{"tasks":[{"title":"fourth"}]}"#);
         assert!(is_error && content.contains(STOPPED_CALL), "{content}");

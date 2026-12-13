@@ -7,8 +7,17 @@ use serde_json::json;
 use std::fmt::Write as _;
 use std::path::Path;
 
-pub const NAMES: [&str; 6] =
-    ["visual-arts", "reschedule-day", "recurring-calendar", "checkin-follow-up", "nightly-plan", "breakdown-progress"];
+pub const NAMES: [&str; 9] = [
+    "visual-arts",
+    "reschedule-day",
+    "recurring-calendar",
+    "checkin-follow-up",
+    "nightly-plan",
+    "breakdown-progress",
+    "finals-lookup",
+    "chat-notes",
+    "small-talk-notes",
+];
 
 #[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -16,6 +25,8 @@ pub enum Kind {
     Talk,
     Trigger,
     Nightly,
+    /// A quiet conversation the idle-summary pass picks up.
+    Summary,
 }
 
 impl Kind {
@@ -25,6 +36,7 @@ impl Kind {
             Kind::Talk => "Talk",
             Kind::Trigger => "Trigger",
             Kind::Nightly => "Nightly",
+            Kind::Summary => "Summarize",
         }
     }
 }
@@ -41,6 +53,9 @@ pub struct Case {
     pub request: String,
     #[serde(default)]
     pub prompt: String,
+    /// `User:` and `Assistant:` lines, one turn each.
+    #[serde(default)]
+    pub conversation: String,
 }
 
 pub fn load(dir: &Path, name: &str) -> Result<Case> {
@@ -114,6 +129,12 @@ pub fn user_toml(case: &Case, zone: &str, now: jiff::Timestamp) -> String {
     };
     match case.kind {
         Kind::Talk => {}
+        Kind::Summary => {
+            let tz = jiff::tz::TimeZone::get(zone).unwrap_or(jiff::tz::TimeZone::UTC);
+            let far = now.to_zoned(tz).time().saturating_add(jiff::SignedDuration::from_hours(12));
+            t.insert("nightly_enabled".into(), true.into());
+            t.insert("nightly_time".into(), format!("{:02}:{:02}", far.hour(), far.minute()).into());
+        }
         Kind::Trigger => {
             t.insert("checkins_enabled".into(), true.into());
         }
@@ -276,9 +297,68 @@ pub fn seed(case: &Case, c: &Client, db: &rusqlite::Connection, zone: &str) -> R
             let essay = task(c, &json!({ "title": "History essay", "duration_min": 90, "is_now": true, "due_on": d(4) }))?;
             fx.ids.insert("essay".into(), essay);
         }
+        "finals-lookup" => {
+            let entry = |body: serde_json::Value| -> Result<i64> { id_of(&c.must("POST", "/api/calendar", &body)?) };
+            const TUE_THU: i64 = 2 | 8;
+            const WED_FRI: i64 = 4 | 16;
+            for (title, start, end, days) in [
+                ("P2 · AP Physics C", "08:30", "10:00", WED_FRI),
+                ("P3 · Commercial Music Production", "10:15", "11:45", TUE_THU),
+                ("P4 · Film Analysis", "11:15", "12:45", WED_FRI),
+                ("P5 · ADEN", "12:32", "14:02", TUE_THU),
+                ("P6 · AP Microeconomics", "13:32", "15:02", WED_FRI),
+                ("P7 · AP Latin", "14:09", "15:39", TUE_THU),
+            ] {
+                entry(json!({ "title": title, "kind": "fixed", "quiet": true, "start_time": start, "end_time": end, "days": days }))?;
+            }
+            for (key, title, n, end) in [
+                ("latin", "Finals — P1, P6, P7", 4, "15:37"),
+                ("second", "Finals — P2, P5", 5, "12:50"),
+                ("last", "Finals — P3, P4", 6, "12:50"),
+            ] {
+                entry(json!({ "title": title, "kind": "note", "start_time": "08:30", "end_time": end, "on_date": d(n) }))?;
+                fx.dates.insert(key.into(), plus(today, n));
+            }
+            task(c, &json!({ "title": "Latin vocab review", "duration_min": 30 }))?;
+        }
+        "chat-notes" => {
+            fx.dates.insert("last".into(), plus(today, 6));
+        }
+        "small-talk-notes" => {}
         other => bail!("no seed for case {other}"),
     }
+    if case.kind == Kind::Summary {
+        conversation(db, &render(&case.conversation, today))?;
+    }
     Ok(fx)
+}
+
+/// The conversation as already over: quiet for longer than the idle threshold.
+fn conversation(db: &rusqlite::Connection, text: &str) -> Result<()> {
+    let user: i64 = db.query_row("SELECT id FROM users WHERE username = ?1", [crate::scratch::USER], |r| r.get(0))?;
+    let start = jiff::Timestamp::now() - jiff::SignedDuration::from_mins(20);
+    db.execute(
+        "INSERT INTO conversations (user_id, title, created_at, updated_at) VALUES (?1, 'chat', ?2, ?2)",
+        (user, start.to_string()),
+    )?;
+    let id = db.last_insert_rowid();
+    let mut at = start;
+    for line in text.lines().map(str::trim).filter(|l| !l.is_empty()) {
+        let (role, said) = if let Some(rest) = line.strip_prefix("User:") {
+            ("user", rest)
+        } else if let Some(rest) = line.strip_prefix("Assistant:") {
+            ("assistant", rest)
+        } else {
+            bail!("a conversation line starts with User: or Assistant:, not {line:?}");
+        };
+        db.execute(
+            "INSERT INTO talk_messages (conversation_id, role, content, created_at) VALUES (?1, ?2, ?3, ?4)",
+            (id, role, said.trim(), at.to_string()),
+        )?;
+        at += jiff::SignedDuration::from_secs(30);
+    }
+    db.execute("UPDATE conversations SET updated_at = ?2 WHERE id = ?1", (id, at.to_string()))?;
+    Ok(())
 }
 
 #[cfg(test)]
@@ -320,6 +400,7 @@ mod tests {
                 Kind::Talk => assert!(!case.request.is_empty(), "{name}"),
                 Kind::Trigger => assert!(!case.prompt.is_empty(), "{name}"),
                 Kind::Nightly => {}
+                Kind::Summary => assert!(case.conversation.contains("User:"), "{name}"),
             }
         }
     }
@@ -333,7 +414,7 @@ mod tests {
 
     #[test]
     fn a_nightly_case_sets_its_run_just_ahead() {
-        let case = Case { name: "n".into(), kind: Kind::Nightly, local_hour: 20, request: String::new(), prompt: String::new() };
+        let case = Case { name: "n".into(), kind: Kind::Nightly, local_hour: 20, request: String::new(), prompt: String::new(), conversation: String::new() };
         let now: jiff::Timestamp = "2026-10-20T20:10:00Z".parse().unwrap();
         let t: toml::Value = toml::from_str(&user_toml(&case, "Etc/UTC", now)).unwrap();
         assert_eq!(t["nightly_time"].as_str(), Some("20:13"));

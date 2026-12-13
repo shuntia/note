@@ -1,0 +1,223 @@
+# Retrieval questions over a fixed fixture, scored without a model by
+# `cargo test -p note-server retrieval_benchmark -- --nocapture` (server/src/tools/find_ops.rs).
+# `on` is days after today. A question's `want` lists the titles any one of
+# which answers it; `all = true` asks for every one of them in the top five.
+# A question with no `want` should come back empty.
+
+[[calendar]]
+title = "P2 · AP Physics C"
+kind = "fixed"
+start = "08:30"
+end = "10:00"
+days = ["wed", "fri"]
+
+[[calendar]]
+title = "P3 · Commercial Music Production"
+kind = "fixed"
+start = "10:15"
+end = "11:45"
+days = ["tue", "thu"]
+
+[[calendar]]
+title = "P4 · Film Analysis"
+kind = "fixed"
+start = "11:15"
+end = "12:45"
+days = ["wed", "fri"]
+
+[[calendar]]
+title = "P5 · ADEN"
+kind = "fixed"
+start = "12:32"
+end = "14:02"
+days = ["tue", "thu"]
+
+[[calendar]]
+title = "P6 · AP Microeconomics"
+kind = "fixed"
+start = "13:32"
+end = "15:02"
+days = ["wed", "fri"]
+
+[[calendar]]
+title = "P7 · AP Latin"
+kind = "fixed"
+start = "14:09"
+end = "15:39"
+days = ["tue", "thu"]
+
+[[calendar]]
+title = "Finals — P1, P6, P7"
+kind = "note"
+start = "08:30"
+end = "15:37"
+on = 4
+
+[[calendar]]
+title = "Finals — P2, P5"
+kind = "note"
+start = "08:30"
+end = "12:50"
+on = 5
+
+[[calendar]]
+title = "Finals — P3, P4"
+kind = "note"
+start = "08:30"
+end = "12:50"
+on = 6
+
+[[calendar]]
+title = "Harvey Mudd interview"
+kind = "busy"
+start = "16:00"
+end = "16:30"
+on = 3
+
+[[calendar]]
+title = "Dentist"
+kind = "busy"
+start = "09:00"
+end = "10:00"
+on = 9
+
+[[calendar]]
+title = "Crimson Meeting"
+kind = "busy"
+start = "11:00"
+end = "12:00"
+days = ["sat"]
+
+[[tasks]]
+title = "MIT essays and short answers"
+
+[[tasks]]
+title = "Common App personal essay"
+
+[[tasks]]
+title = "Positive Physics springs and oscillations"
+
+[[tasks]]
+title = "Film proposal"
+
+[[tasks]]
+title = "Retake The Deer Hunter review"
+
+[[tasks]]
+title = "Ancient Greece — Quiz"
+
+[[tasks]]
+title = "UC PIQ drafts"
+
+[[tasks]]
+title = "数学の宿題"
+
+[[goals]]
+title = "Fall 2027 College Applications"
+
+[[goals]]
+title = "Visual Arts course"
+
+[[memories]]
+title = "Works best in 25-minute blocks with a hard stop"
+
+[[memories]]
+title = "Mom's birthday is March 3"
+
+[[memories]]
+title = "Counselor is Ms. Rivera; email her for recommendation letters"
+
+[[memories]]
+title = "Lives in California, on Pacific time"
+
+[[chats]]
+title = "Latin study"
+summary = "Switched the Latin study plan to daily flashcards before the final."
+
+[[question]]
+ask = "when are finals"
+want = ["Finals — P1, P6, P7", "Finals — P2, P5", "Finals — P3, P4"]
+all = true
+
+[[question]]
+ask = "when is my Latin final"
+want = ["Finals — P1, P6, P7"]
+
+[[question]]
+ask = "when's the physics final?"
+want = ["Finals — P2, P5"]
+
+[[question]]
+ask = "期末試験はいつ？"
+want = ["Finals — P1, P6, P7", "Finals — P2, P5", "Finals — P3, P4"]
+all = true
+
+[[question]]
+ask = "what period is film"
+want = ["P4 · Film Analysis"]
+
+[[question]]
+ask = "when do I have Latin"
+want = ["P7 · AP Latin"]
+
+[[question]]
+ask = "MIT essay"
+want = ["MIT essays and short answers"]
+
+[[question]]
+ask = "physics homework"
+want = ["Positive Physics springs and oscillations"]
+
+[[question]]
+ask = "数学の宿題"
+want = ["数学の宿題"]
+
+[[question]]
+ask = "math homework"
+want = ["数学の宿題"]
+
+[[question]]
+ask = "Harvey Mudd interview"
+want = ["Harvey Mudd interview"]
+
+[[question]]
+ask = "when is the dentist"
+want = ["Dentist"]
+
+[[question]]
+ask = "counselor email"
+want = ["Counselor is Ms. Rivera; email her for recommendation letters"]
+
+[[question]]
+ask = "mom's birthday"
+want = ["Mom's birthday is March 3"]
+
+[[question]]
+ask = "college applications"
+want = ["Fall 2027 College Applications"]
+
+[[question]]
+ask = "latin flashcards"
+want = ["Latin study"]
+
+[[question]]
+ask = "personal essay"
+want = ["Common App personal essay"]
+
+[[question]]
+ask = "Deer Hunter retake"
+want = ["Retake The Deer Hunter review"]
+
+[[question]]
+ask = "Greece quiz"
+want = ["Ancient Greece — Quiz"]
+
+[[question]]
+ask = "how long should my work blocks be"
+want = ["Works best in 25-minute blocks with a hard stop"]
+
+[[question]]
+ask = "piano recital"
+
+[[question]]
+ask = "パスポート更新"

@@ -17,6 +17,8 @@ pub struct Spec<'a> {
     pub models: &'a [Model],
     pub base_url: &'a str,
     pub user_toml: String,
+    /// Minutes a conversation stays quiet before it is summarised; 0 for never.
+    pub idle_summary_min: u32,
 }
 
 /// A note-server on a random loopback port over a fresh temp dir holding only
@@ -162,7 +164,7 @@ fn server_toml_text(spec: &Spec, port: u16, root: &Path, data_dir: &Path) -> Res
         web_dir = (root.join("no-web").to_string_lossy().into_owned())
         secrets_dir = (root.join("secrets").to_string_lossy().into_owned())
         [agent]
-        idle_summary_min = 0
+        idle_summary_min = (i64::from(spec.idle_summary_min))
     };
     doc.insert("providers".into(), toml::Value::Table(toml::toml! { llm = (llm) }));
     Ok(toml::to_string(&doc)?)
@@ -288,6 +290,7 @@ mod tests {
             models: &models,
             base_url: crate::models::OPENROUTER,
             user_toml: String::new(),
+            idle_summary_min: 0,
         };
         let text = server_toml_text(&spec, 40123, Path::new("/tmp/x"), Path::new("/tmp/x/data")).unwrap();
         let v: toml::Value = toml::from_str(&text).unwrap();

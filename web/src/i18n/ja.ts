@@ -998,6 +998,8 @@ export const ja: Dict = {
   "tasks.tick": "{text}を完了",
   "tasks.toLater": "「後で」に移動",
   "tasks.toNow": "「今」に移動",
+  "tasks.workOnNow": "今これをやる",
+  "tasks.reopenStep": "未完了に戻す",
   "tasks.uncategorised": "未分類",
   "tasks.updateFailed": "タスクの更新に失敗しました。",
   "tasks.urgent": "急ぎ",

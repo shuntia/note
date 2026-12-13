@@ -1,7 +1,7 @@
 use super::loose::{self, Obj, Target};
 use super::{ToolCtx, ToolError};
 use rusqlite::types::Value as SqlValue;
-use rusqlite::Connection;
+use rusqlite::{Connection, OptionalExtension};
 use serde_json::{json, Value};
 
 const DEFAULT_LIMIT: i64 = 50;
@@ -383,11 +383,45 @@ fn search(conn: &Connection, ctx: &ToolCtx, query: &str, f: &Filters, limit: i64
         .query_map(rusqlite::params_from_iter(params.iter()), |r| r.get(0))
         .and_then(|rows| rows.collect::<rusqlite::Result<_>>())
         .map_err(internal)?;
-    let items = rows_with_paths(conn, ctx, &ids)?;
+    let mut items = rows_with_paths(conn, ctx, &ids)?;
+    if items.is_empty() && ctx.share.is_none() && unfiltered(f) {
+        let near = live_only(conn, &crate::find::tasks_ranked(conn, ctx.user_id, query, limit as usize).map_err(internal)?)?;
+        items = rows_with_paths(conn, ctx, &near)?;
+        if !items.is_empty() {
+            warnings.push(format!("no task holds every word of {query:?}; these are the closest"));
+        }
+    }
     if items.is_empty() {
         warnings.push(format!("nothing matched {query:?}; try fewer words, or no query to survey"));
     }
     Ok(json!({ "total": items.len(), "items": items }))
+}
+
+/// No filter beyond the words, so a ranked search may stand in for them.
+fn unfiltered(f: &Filters) -> bool {
+    f.state.is_none()
+        && f.category.is_none()
+        && f.goal_id.is_none()
+        && f.now.is_none()
+        && f.due_before.is_none()
+        && f.due_after.is_none()
+        && f.overdue.is_none()
+        && f.urgency.is_none()
+        && f.added_after.is_none()
+        && f.added_before.is_none()
+        && f.older_than_days.is_none()
+}
+
+fn live_only(conn: &Connection, ids: &[i64]) -> Result<Vec<i64>, ToolError> {
+    let mut out = Vec::new();
+    for id in ids {
+        let state: Option<String> =
+            conn.query_row("SELECT state FROM tasks WHERE id = ?1", [id], |r| r.get(0)).optional().map_err(internal)?;
+        if matches!(state.as_deref(), Some("open" | "in_progress")) {
+            out.push(*id);
+        }
+    }
+    Ok(out)
 }
 
 fn rows_with_paths(conn: &Connection, ctx: &ToolCtx, ids: &[i64]) -> Result<Vec<Value>, ToolError> {
@@ -740,7 +774,7 @@ mod tests {
 
     #[test]
     fn the_filters_and_sorts_read_loosely() {
-        let (conn, tmp) = env("UTC");
+        let (conn, tmp) = env(&crate::tools::testkit::noon_zone());
         let low = make(&conn, &tmp, &json!({"title": "low one", "urgency": "low"}));
         let plain = make(&conn, &tmp, &json!({"title": "plain"}));
         let soon = make(&conn, &tmp, &json!({"title": "soon", "due": "+30min"}));

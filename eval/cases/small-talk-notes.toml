@@ -1,0 +1,9 @@
+kind = "summary"
+local_hour = 21
+description = "Small talk leaves no notes"
+conversation = """
+User: lol that meme you described was funny
+Assistant: Glad it landed.
+User: ok gn
+Assistant: Good night!
+"""

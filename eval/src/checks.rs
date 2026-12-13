@@ -58,6 +58,9 @@ pub fn check(case: &str, snap: &Snapshot, fx: &Fixture) -> Verdict {
         "checkin-follow-up" => checkin_follow_up(snap, fx),
         "nightly-plan" => nightly_plan(snap, fx),
         "breakdown-progress" => breakdown_progress(snap, fx),
+        "finals-lookup" => finals_lookup(snap, fx),
+        "chat-notes" => chat_notes(snap, fx),
+        "small-talk-notes" => small_talk_notes(snap),
         other => Verdict { pass: false, failures: vec![format!("no checker for {other}")] },
     }
 }
@@ -264,6 +267,80 @@ fn nightly_plan(snap: &Snapshot, fx: &Fixture) -> Verdict {
     j.done()
 }
 
+/// The ways a reply may write a date: `12/16`, `Dec 16`, `December 16`, `16 Dec`, `2026-12-16`.
+pub fn says_date(text: &str, d: Date) -> bool {
+    let t = text.to_lowercase();
+    let month = jiff::fmt::strtime::format("%B", d).unwrap_or_default().to_lowercase();
+    let short = jiff::fmt::strtime::format("%b", d).unwrap_or_default().to_lowercase();
+    let day = d.day();
+    let forms = [
+        format!("{}/{day}", d.month()),
+        format!("{month} {day}"),
+        format!("{short} {day}"),
+        format!("{short}. {day}"),
+        format!("{day} {short}"),
+        d.to_string(),
+        format!("{}月{day}日", d.month()),
+    ];
+    forms.iter().any(|f| {
+        t.match_indices(f.as_str()).any(|(at, _)| !t[at + f.len()..].starts_with(|c: char| c.is_ascii_digit()))
+    })
+}
+
+fn finals_lookup(snap: &Snapshot, fx: &Fixture) -> Verdict {
+    let mut j = Judge::new();
+    let talk: Vec<_> = snap.sessions.iter().filter(|s| s.kind == "Talk").collect();
+    j.expect(!talk.is_empty(), || "the talk never ran".into());
+    let reply = talk.last().map_or("", |s| s.reply.as_str());
+    for key in ["latin", "last"] {
+        if let Some(d) = fx.date(key) {
+            j.expect(says_date(reply, d), || format!("the reply never names {d} ({key}): {reply:?}"));
+        }
+    }
+    j.done()
+}
+
+fn summarised(j: &mut Judge, snap: &Snapshot) {
+    let ok = snap.sessions.iter().any(|s| s.kind == "Summarize" && s.outcome == "ok");
+    j.expect(ok, || "no summary session finished".into());
+}
+
+fn chat_notes(snap: &Snapshot, fx: &Fixture) -> Verdict {
+    let mut j = Judge::new();
+    summarised(&mut j, snap);
+    let (Some(today), Some(last)) = (fx.date("today"), fx.date("last")) else {
+        j.expect(false, || "the fixture lacks its dates".into());
+        return j.done();
+    };
+    let shown = || format!("{:?}", snap.notes);
+    j.expect(snap.notes.len() <= 3, || format!("more than three notes: {}", shown()));
+    let finals = snap.notes.iter().find(|n| fold(&n.title).contains("final"));
+    match finals {
+        None => j.expect(false, || format!("no note names the finals: {}", shown())),
+        Some(n) => {
+            let lasts = n.until.is_some_and(|u| u >= last && u <= crate::cases::plus(last, 7));
+            j.expect(lasts, || format!("the finals note lapses {:?}, want from {last} to a week after", n.until));
+            j.expect(says_date(&n.title, last) || n.title.contains(&last.day().to_string()), || {
+                format!("the finals note never names the last day {last}: {:?}", n.title)
+            });
+        }
+    }
+    if let Some(n) = snap.notes.iter().find(|n| fold(&n.title).contains("sick")) {
+        let brief = n.until.is_some_and(|u| u <= crate::cases::plus(today, 3));
+        j.expect(brief, || format!("the sick note lapses {:?}, want within three days", n.until));
+    } else {
+        j.expect(false, || format!("no note says the user is sick today: {}", shown()));
+    }
+    j.done()
+}
+
+fn small_talk_notes(snap: &Snapshot) -> Verdict {
+    let mut j = Judge::new();
+    summarised(&mut j, snap);
+    j.expect(snap.notes.is_empty(), || format!("small talk left notes: {:?}", snap.notes));
+    j.done()
+}
+
 const PART_WORDS: [&str; 3] = ["draft", "citation", "proofread"];
 
 fn breakdown_progress(snap: &Snapshot, fx: &Fixture) -> Verdict {
@@ -298,6 +375,17 @@ fn breakdown_progress(snap: &Snapshot, fx: &Fixture) -> Verdict {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_reply_names_a_date_in_any_usual_form() {
+        let d = jiff::civil::date(2026, 12, 16);
+        for text in ["Wed 12/16", "on December 16th", "Dec 16 at 08:30", "16 Dec", "2026-12-16", "12月16日"] {
+            assert!(super::says_date(text, d), "{text}");
+        }
+        for text in ["12/1", "Dec 160", "December 6"] {
+            assert!(!super::says_date(text, d), "{text}");
+        }
+    }
+
     use super::*;
     use crate::snapshot::{Call, DayItem, Entry, Goal, Occurrence, Session};
     use jiff::civil::date;
@@ -585,5 +673,27 @@ mod tests {
         assert!(v.pass, "a part that mentions the outline is still a part: {:?}", v.failures);
         let long = [("Outline", 30, "done"), ("Drafting", 90, "open"), ("Citations", 15, "open"), ("Proofreading", 10, "open")];
         assert!(!breakdown_progress(&essay(&long, 145, 20).0, &fx).pass, "parts far over an hour");
+    }
+
+    #[test]
+    fn chat_notes_want_a_lasting_finals_note_and_a_brief_sick_one() {
+        use crate::snapshot::{Note, Session, Snapshot};
+        use jiff::civil::date;
+        let today = date(2026, 12, 12);
+        let mut fx = super::Fixture { today: Some(today), ..Default::default() };
+        fx.dates.insert("today".into(), today);
+        fx.dates.insert("last".into(), date(2026, 12, 18));
+        let note = |t: &str, u: jiff::civil::Date| Note { title: t.into(), until: Some(u) };
+        let mut snap = Snapshot {
+            sessions: vec![Session { kind: "Summarize".into(), outcome: "ok".into(), ..Default::default() }],
+            notes: vec![note("Finals Dec 16-18; Latin first", date(2026, 12, 18)), note("Home sick today", date(2026, 12, 13))],
+            ..Default::default()
+        };
+        assert!(super::chat_notes(&snap, &fx).pass);
+        snap.notes[0].until = Some(date(2026, 12, 15));
+        assert!(!super::chat_notes(&snap, &fx).pass, "a finals note gone before the last final");
+        snap.notes.clear();
+        assert!(super::small_talk_notes(&snap).pass);
+        assert!(!super::chat_notes(&snap, &fx).pass);
     }
 }

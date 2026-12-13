@@ -117,17 +117,29 @@ pub fn find(conn: &Connection, ctx: &ToolCtx, raw: &str) -> Result<Value, ToolEr
             span = room;
         }
     }
+    let entries = calendar::list(conn, ctx.user_id).map_err(internal)?;
+    let classes = crate::find::Classes::of(&entries, today);
     let mut days = Vec::new();
     let mut date = start;
     for _ in 0..span {
-        let occurrences = calendar::occurrences(conn, ctx.user_id, date).map_err(internal)?;
+        let occurrences: Vec<Value> = calendar::occurrences(conn, ctx.user_id, date)
+            .map_err(internal)?
+            .into_iter()
+            .map(|o| {
+                let named = classes.named_in(&o.title);
+                let mut v = json!(o);
+                if let Some(n) = named {
+                    v["classes"] = n.into();
+                }
+                v
+            })
+            .collect();
         days.push(json!({ "date": date.to_string(), "occurrences": occurrences }));
         date = date.tomorrow().map_err(internal)?;
     }
     let mut out = if ctx.share.is_some() {
         json!({ "days": days })
     } else {
-        let entries = calendar::list(conn, ctx.user_id).map_err(internal)?;
         json!({ "total": entries.len(), "items": entries.iter().map(row).collect::<Vec<_>>(), "days": days })
     };
     if !warnings.is_empty() {

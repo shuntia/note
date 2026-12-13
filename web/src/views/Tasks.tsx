@@ -15,6 +15,7 @@ import { latest, quiet, trailing } from '../coalesce'
 import { doubleColumn } from '../columns'
 import { dropped, held, openTaskItems, useLiftDrag, withOrder, type DropTo } from '../order'
 import type { ViewProps } from '../app'
+import type { FocusSession } from '../session'
 import { collapse, flip, settle, vanish } from '../motion-gsap'
 import { reducedMotion } from '../motion'
 import { Overflow, useMenuSheet, type OverflowItem } from '../overflow'
@@ -417,12 +418,21 @@ type RowActions = {
   drop: (node: TaskNode) => void
   mergeSteps: (node: TaskNode) => void
   startFocus: (node: TaskNode) => void
+  startStep: (node: TaskNode) => void
   announce: (node: TaskNode, notify: TaskNotify) => void
   toggleSteps: (id: number) => void
   pickCategory: (category: string) => void
 }
 
-export function Tasks({ notify, refresh, openNow }: ViewProps) {
+// `finishNow` is Done on the open session, for the node its pointer rests on.
+export function Tasks({
+  notify,
+  refresh,
+  openNow,
+  session,
+  finishNow,
+}: ViewProps & { session: FocusSession | null; finishNow: () => void }) {
+  const nowId = session ? (session.leaf_id ?? session.task_id) : null
   const [nodes, setNodes] = useState<TaskNode[] | null>(null)
   const [goals, setGoals] = useState<Goal[]>([])
   const [failed, setFailed] = useState(false)
@@ -578,6 +588,7 @@ export function Tasks({ notify, refresh, openNow }: ViewProps) {
   // ancestors, so undo has to put the whole cascade back.
   const complete = (node: TaskNode) => {
     if (!nodes) return
+    if (node.id === nowId) return finishNow()
     const { roots, changed } = finish(nodes, node.id, stamped('done'))
     const snap = snapOf(changed)
     for (const s of snap) unfinished.current.set(s.id, s.progress)
@@ -768,6 +779,19 @@ export function Tasks({ notify, refresh, openNow }: ViewProps) {
     })
   }
 
+  // A step started on its own: the session runs its root, resting on the step's first open leaf.
+  const startStep = (node: TaskNode) => {
+    const root = nodes?.find((r) => r.id === node.root_id) ?? node
+    const leaf = firstOpenLeaf(node) ?? node
+    openNow({
+      title: root.title,
+      task_id: root.id,
+      notes: leaf.notes,
+      leaf_id: leaf.id,
+      ...(leaf.duration_min !== null && { planned_min: round5(leaf.duration_min) }),
+    })
+  }
+
   const add = (e: FormEvent) => {
     e.preventDefault()
     const text = title.trim()
@@ -864,6 +888,7 @@ export function Tasks({ notify, refresh, openNow }: ViewProps) {
     drop,
     mergeSteps,
     startFocus,
+    startStep,
     announce,
     toggleSteps,
     pickCategory: setFilter,
@@ -990,6 +1015,7 @@ export function Tasks({ notify, refresh, openNow }: ViewProps) {
       drag={drag}
       chip={chipOf(p.node, filter, headed)}
       columns={columns}
+      nowId={nowId}
     />
   )
 
@@ -1172,6 +1198,7 @@ export function Tasks({ notify, refresh, openNow }: ViewProps) {
                   goals={goals}
                   chip={chipOf(n, filter, false)}
                   columns={columns}
+                  nowId={null}
                 />
               ))}
             </div>
@@ -1508,6 +1535,7 @@ const Row = memo(function Row({
   drag = false,
   chip,
   columns,
+  nowId,
 }: {
   node: TaskNode
   group: Group
@@ -1523,6 +1551,7 @@ const Row = memo(function Row({
   drag?: boolean
   chip: string | null
   columns: boolean
+  nowId: number | null
 }) {
   const item = useRef<HTMLDivElement>(null)
   const [reviving, setReviving] = useState(false)
@@ -1740,7 +1769,7 @@ const Row = memo(function Row({
           </button>
         </form>
       )}
-      {steps.length > 0 && stepsOpen && <Steps parent={node} live={live} sheet={sheet} actions={actions} />}
+      {steps.length > 0 && stepsOpen && <Steps parent={node} live={live} sheet={sheet} actions={actions} nowId={nowId} />}
     </div>
   )
 })
@@ -1751,38 +1780,62 @@ function Steps({
   live,
   sheet,
   actions,
+  nowId,
 }: {
   parent: TaskNode
   live: boolean
   sheet: boolean
   actions: RowActions
+  nowId: number | null
 }) {
   return (
     <ul className="task-steps" data-drag-list={String(parent.id)}>
       {liveChildren(parent).map((c) => (
-        <Step key={c.id} node={c} live={live} sheet={sheet} actions={actions} />
+        <Step key={c.id} node={c} live={live} sheet={sheet} actions={actions} nowId={nowId} />
       ))}
     </ul>
   )
 }
 
+// `nowId` is the node the open session rests on, if any.
 const Step = memo(function Step({
   node,
   live,
   sheet,
   actions,
+  nowId,
 }: {
   node: TaskNode
   live: boolean
   sheet: boolean
   actions: RowActions
+  nowId: number | null
 }) {
   const [open, setOpen] = useState(false)
   const kids = liveChildren(node)
   const finished = node.state === 'done'
   const value = progressOf(node)
+  const working = node.id === nowId
+
+  const items: OverflowItem[] = []
+  if (!finished && !working) items.push({ label: t('tasks.workOnNow'), run: () => actions.startStep(node) })
+  items.push(
+    finished
+      ? { label: t('tasks.reopenStep'), run: () => actions.reopen(node) }
+      : { label: t('menu.done'), run: () => actions.complete(node) },
+  )
+  if (sheet && !finished)
+    items.push({
+      label: t('tasks.progress'),
+      children: PROGRESS_PICKS.map((p) => ({
+        label: format.number(p / 100, { style: 'percent' }),
+        run: () => actions.setProgress(node, p),
+      })),
+    })
+  items.push({ label: t('menu.drop'), kind: 'danger', run: () => actions.drop(node) })
+
   return (
-    <li className={`task-step${finished ? ' done' : ''}`} data-drag={live || undefined}>
+    <li className={`task-step${finished ? ' done' : ''}${working ? ' working' : ''}`} data-drag={live || undefined}>
       <Tick
         checked={finished}
         label={t(finished ? 'tasks.markUndone' : 'tasks.tick', { text: node.title })}
@@ -1806,6 +1859,14 @@ const Step = memo(function Step({
       <span className="task-step-min">
         {!finished && <Due task={node} own />}
         {node.duration_min !== null && <span className="meta">{round5(node.duration_min)} min</span>}
+        {live && (
+          <Overflow
+            className="task-more"
+            row=".task-step"
+            label={t('memory.moreFor', { name: node.title })}
+            items={items}
+          />
+        )}
       </span>
       {(value > 0 || !sheet) && (
         <Progress
@@ -1815,7 +1876,7 @@ const Step = memo(function Step({
           onSet={live && !finished ? (p) => actions.setProgress(node, p) : undefined}
         />
       )}
-      {kids.length > 0 && open && <Steps parent={node} live={live} sheet={sheet} actions={actions} />}
+      {kids.length > 0 && open && <Steps parent={node} live={live} sheet={sheet} actions={actions} nowId={nowId} />}
     </li>
   )
 })

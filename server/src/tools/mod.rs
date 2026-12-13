@@ -2,6 +2,7 @@ pub mod calendar_ops;
 pub mod call_ops;
 pub mod context_ops;
 pub mod day_ops;
+pub mod find_ops;
 pub mod goal_ops;
 pub mod inbox_ops;
 pub mod loose;
@@ -357,6 +358,8 @@ pub(crate) fn same_title(a: &str, b: &str) -> bool {
     !a.is_empty() && a == b
 }
 
+/// One search over everything, offered before each domain's own finds.
+const FIND: &[&str] = &["find"];
 const TASK_READ: &[&str] = &["task_find"];
 const TASK_WRITE: &[&str] = &["task_save"];
 /// A permanent delete, kept from wake-ups, which drop a task through its state instead.
@@ -401,6 +404,7 @@ const CALL_ONLY: &[&str] = &["cancel_job", "hang_up"];
 /// tests hold the registries below to it.
 #[cfg(test)]
 const DOMAINS: &[&[&str]] = &[
+    FIND,
     TASK_READ,
     TASK_WRITE,
     TASK_REMOVE,
@@ -459,6 +463,7 @@ macro_rules! registry_of {
 }
 
 const TALK: &[&str] = registry_of![
+    FIND,
     TASK_READ,
     TASK_WRITE,
     TASK_REMOVE,
@@ -481,6 +486,7 @@ const TALK: &[&str] = registry_of![
     BATCH,
 ];
 const NIGHTLY: &[&str] = registry_of![
+    FIND,
     TASK_READ,
     TASK_WRITE,
     TASK_REMOVE,
@@ -503,6 +509,7 @@ const NIGHTLY: &[&str] = registry_of![
     BATCH,
 ];
 const TRIGGER: &[&str] = registry_of![
+    FIND,
     TASK_READ,
     TASK_WRITE,
     GOALS_READ,
@@ -535,9 +542,10 @@ const IMPORT: &[&str] = registry_of![BRIEF];
 const INBOX: &[&str] = registry_of![MEMORY_READ, DECIDE];
 const SUMMARIZE: &[&str] = registry_of![SUMMARY];
 const REVIEW: &[&str] = registry_of![MEMORY_WRITE, REVIEW_WRITE];
-const MORNING: &[&str] = registry_of![TASK_READ, GOALS_READ, CALENDAR_READ, MEMORY_READ];
+const MORNING: &[&str] = registry_of![FIND, TASK_READ, GOALS_READ, CALENDAR_READ, MEMORY_READ];
 const SHARE: &[&str] = registry_of![TASK_READ, GOALS_READ, CALENDAR_READ, DAY_READ, SHARE_NOTE];
 const CALL: &[&str] = registry_of![
+    FIND,
     TASK_READ,
     TASK_WRITE,
     TASK_REMOVE,
@@ -558,6 +566,7 @@ const CALL: &[&str] = registry_of![
     CALL_ONLY,
 ];
 const MCP: &[&str] = registry_of![
+    FIND,
     TASK_READ,
     TASK_WRITE,
     TASK_REMOVE,
@@ -770,6 +779,10 @@ fn lean(v: &mut serde_json::Value, defs: &serde_json::Value) {
 }
 
 const TOOLS: &[ToolSpec] = tools![
+    "find": shapes::find => run!(raw find_ops::find), embed = Embed::Query, reads = true;
+        "Search everything by words: tasks, goals, calendar (classes, exams, any date), plans, \
+         memories, past chats. Use it first when unsure where something is, and before saying it is \
+         not there.",
     "task_find": shapes::task_find => run!(raw task_query::find), share = Some(|s| s.tasks), reads = true;
         "Find tasks. id reads them whole with their subtree; query or a due filter lists matches at any \
          depth with paths; neither lists top-level tasks with leaf counts, next part due and children.",
@@ -794,7 +807,7 @@ const TOOLS: &[ToolSpec] = tools![
         "Delete goals; their tasks stay, detached.",
     "calendar_find": shapes::calendar_find => run!(raw calendar_ops::find), share = Some(|s| s.today), reads = true;
         "Read the calendar: each entry with its id and rule, and what lands on each day, quiet windows \
-         marked.",
+         marked; a period's class is named.",
     "calendar_save": shapes::calendar_save => run!(raw calendar_ops::save), writes = true;
         "Add or change standing commitments: fixed the day is built around (school, work), busy is softer \
          (a commute), note is information, free is time kept for tasks. days repeats it, on is a one-off; \
@@ -822,7 +835,8 @@ const TOOLS: &[ToolSpec] = tools![
          make a task, \"nothing\" records that it held nothing durable. Facts already written \
          for this source are archived and replaced.",
     "memory_find": shapes::memory_find => run!(raw memory_ops::find), embed = Embed::Query, reads = true;
-        "Find long-term memories. query ranks matches; id reads them in full; neither lists the newest.",
+        "Facts about the user, their people and past; not dates, classes or tasks (use find). query \
+         ranks; id reads in full; neither lists the newest.",
     "memory_save": shapes::memory_save => run!(kind raw memory_ops::save), writes = true, embed = Embed::Items;
         "Write long-term memories; with id only the fields given change.",
     "memory_remove": shapes::memory_remove => run!(raw memory_ops::remove), writes = true;
@@ -836,7 +850,7 @@ const TOOLS: &[ToolSpec] = tools![
         "Delete working notes no longer needed.",
     "summary_write": schema::<summary_ops::WriteArgs> => run!(&summary_ops::write), terminal_in = &[SessionKind::Summarize];
         "Write this conversation's summary, in a single call that ends the session: 1 to 1200 \
-         bytes of plain text, no markdown headers.",
+         bytes of plain text, no markdown headers; with the working notes it adds or ends.",
     "review_write": schema::<review_ops::WriteArgs> => run!(&review_ops::write), terminal_in = &[SessionKind::Review];
         "Write the whole new strategy, which replaces the old one and ends the session: 1 to \
          1500 bytes of plain lines that every session reads.",
@@ -1828,12 +1842,12 @@ mod tests {
         assert_eq!(e.kind, "invalid_args");
     }
 
-    const TALK_SCHEMA_BUDGET: usize = 15_000;
+    const TALK_SCHEMA_BUDGET: usize = 15_500;
 
     #[test]
     fn talks_schemas_stay_within_their_budget() {
         let bytes: usize = schemas(SessionKind::Talk).iter().map(|s| s.to_string().len()).sum();
         assert!(bytes <= TALK_SCHEMA_BUDGET, "Talk's schemas are {bytes} bytes");
-        assert_eq!(registry(SessionKind::Talk).len(), 25);
+        assert_eq!(registry(SessionKind::Talk).len(), 26);
     }
 }

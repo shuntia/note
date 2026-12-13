@@ -14,6 +14,7 @@ const POLL: Duration = Duration::from_secs(3);
 const TALK_WAIT: Duration = Duration::from_mins(15);
 const TRIGGER_WAIT: Duration = Duration::from_mins(12);
 const NIGHTLY_WAIT: Duration = Duration::from_mins(20);
+const SUMMARY_WAIT: Duration = Duration::from_mins(6);
 /// The longest one 429 is waited out, and all of a case's waits together.
 pub const MAX_WAIT: Duration = Duration::from_mins(5);
 pub const MAX_TOTAL_WAIT: Duration = Duration::from_mins(15);
@@ -123,6 +124,7 @@ fn attempt(env: &Env, case: &Case, model: &Model, stem: &str) -> Result<Attempt>
         models: env.models,
         base_url: env.base_url,
         user_toml: cases::user_toml(case, &zone, now),
+        idle_summary_min: u32::from(case.kind == Kind::Summary),
     };
     let scratch = Scratch::start(&spec)?;
     let outcome = drive_case(&scratch, case, model, &zone);
@@ -145,6 +147,7 @@ fn drive_case(scratch: &Scratch, case: &Case, model: &Model, zone: &str) -> Resu
         Kind::Talk => talk(&client, &cases::render(&case.request, today), &model.id)?,
         Kind::Trigger => wait_for_trace(scratch, trace_mark, "Trigger", TRIGGER_WAIT)?,
         Kind::Nightly => wait_for_nightly(scratch, fixture.dates.get("target").copied().unwrap_or(today))?,
+        Kind::Summary => wait_for_trace(scratch, trace_mark, "Summarize", SUMMARY_WAIT)?,
     };
     let snap = read_snapshot(scratch, &client, zone, &fixture, trace_mark, event_mark)?;
     if matches!(drive, Drive::Done) {
@@ -239,6 +242,7 @@ fn read_snapshot(scratch: &Scratch, c: &Client, zone: &str, fx: &Fixture, trace_
     }
     snap.sessions = snapshot::sessions_from_db(&db, trace_mark)?;
     snap.wakes_laid = snapshot::wakes_laid_after(&db, event_mark)?;
+    snap.notes = snapshot::notes_from_db(&db, &tz)?;
     Ok(snap)
 }
 

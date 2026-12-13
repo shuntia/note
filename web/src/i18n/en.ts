@@ -997,6 +997,8 @@ export const en = {
   "tasks.tick": "Mark {text} done",
   "tasks.toLater": "Move to Later",
   "tasks.toNow": "Move to Now",
+  "tasks.workOnNow": "Work on this now",
+  "tasks.reopenStep": "Not done",
   "tasks.uncategorised": "Uncategorised",
   "tasks.updateFailed": "Couldn't update the task. Try again.",
   "tasks.urgent": "urgent",

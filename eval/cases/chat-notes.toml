@@ -1,0 +1,11 @@
+kind = "summary"
+local_hour = 16
+description = "A chat that sets finals dates and a sick day leaves notes that lapse when they stop mattering"
+conversation = """
+User: ugh. finals are {+4}, {+5} and {+6}. latin is the first one, physics the second, film and music on {+6}
+Assistant: Got it: finals run {+4} to {+6}, Latin first, Physics on {+5}, Film and Music last.
+User: also I'm home sick today so go easy on me
+Assistant: Rest today. I'll keep things light and pick up tomorrow.
+User: thx
+Assistant: Feel better.
+"""

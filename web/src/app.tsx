@@ -482,7 +482,17 @@ export function App() {
           onNoticeDismiss={() => setNowNotice(null)}
         />
       )
-    if (of === 'tasks') return <Tasks.View {...views} />
+    if (of === 'tasks')
+      return (
+        <Tasks.View
+          {...views}
+          session={session}
+          finishNow={() => {
+            const s = sessionNow.current
+            if (s) void finishTask(s, putSession, onChanged, notify)
+          }}
+        />
+      )
     if (of === 'chat')
       return (
         <Talk.View

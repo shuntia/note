@@ -288,11 +288,13 @@ pub fn assemble_from(
             .unwrap_or_else(|_| ucfg.triggers_per_day())
             .map(|allowance| (crate::triggers::spent(conn, user_id, today).unwrap_or(0), allowance)),
     );
-    let activity = without_restated(activity, !order.is_empty());
+    let activity = folded_alike(without_restated(activity, !order.is_empty()));
+    let ahead_s = ahead_section(l, &crate::calendar::list(conn, user_id)?, today);
     let render = |caps: &Caps| {
         let mut s = String::with_capacity(2048);
         s.push_str(&notes_section(l, notes.as_ref(), today, caps.notes));
         s.push_str(&plan_s);
+        s.push_str(&ahead_s);
         let soon_days = i64::from(ucfg.tuning.due_soon_days());
         s.push_str(&tasks_section(l, &now_tasks, &later, done_today, caps.later, soon_days, &tz, today, now));
         s.push_str(&order_section(l, &order));
@@ -817,6 +819,75 @@ fn without_restated(rows: Vec<(String, String, String)>, order_shown: bool) -> V
             _ => true,
         })
         .collect()
+}
+
+/// Rows of one kind whose details differ only in their numbers ("round 2",
+/// "round 3") become the newest of them, counted.
+fn folded_alike(rows: Vec<(String, String, String)>) -> Vec<(String, String, String)> {
+    let shape = |kind: &str, detail: &str| {
+        let mut out = String::from(kind);
+        out.push('\0');
+        let mut in_digits = false;
+        for c in detail.chars() {
+            let digit = c.is_ascii_digit();
+            if !(digit && in_digits) {
+                out.push(if digit { '#' } else { c });
+            }
+            in_digits = digit;
+        }
+        out
+    };
+    let mut kept: Vec<(String, (String, String, String), usize)> = Vec::new();
+    for row in rows {
+        let key = shape(&row.1, &row.2);
+        match kept.iter_mut().find(|(k, _, _)| *k == key) {
+            Some(seen) => seen.2 += 1,
+            None => kept.push((key, row, 0)),
+        }
+    }
+    kept.into_iter()
+        .map(|(_, (ts, kind, detail), more)| {
+            let detail = if more == 0 { detail } else { format!("{detail} (\u{d7}{})", more + 1) };
+            (ts, kind, detail)
+        })
+        .collect()
+}
+
+const AHEAD_DAYS: i64 = 14;
+const AHEAD_LINES: usize = 10;
+
+/// What regular week the user's classes make, and the one-off calendar entries
+/// of the next two weeks, the classes a period-named one means spelled out.
+fn ahead_section(l: Lang, entries: &[crate::calendar::Entry], today: jiff::civil::Date) -> String {
+    let classes = crate::find::Classes::of(entries, today);
+    let Ok(horizon) = today.checked_add(jiff::Span::new().days(AHEAD_DAYS)) else { return String::new() };
+    let (from, to) = (today.to_string(), horizon.to_string());
+    let mut once: Vec<_> = entries
+        .iter()
+        .filter(|e| e.days == 0)
+        .filter_map(|e| e.on_date.as_deref().filter(|d| *d > from.as_str() && *d <= to.as_str()).map(|d| (d, e)))
+        .collect();
+    if classes.is_empty() && once.is_empty() {
+        return String::new();
+    }
+    once.sort_by(|a, b| (a.0, &a.1.start_time).cmp(&(b.0, &b.1.start_time)));
+    let mut s = String::from(mt::ahead_heading(l));
+    if !classes.is_empty() {
+        let _ = writeln!(s, "{}{}", mt::classes_label(l), classes.line());
+    }
+    for (date, e) in once.iter().take(AHEAD_LINES) {
+        let day = date.parse::<jiff::civil::Date>().map(|d| d.strftime("%a ").to_string()).unwrap_or_default();
+        let _ = write!(s, "- {day}{date} {}-{} {}", e.start_time, e.end_time, flat(&e.title));
+        match classes.named_in(&e.title) {
+            Some(named) => { let _ = writeln!(s, " ({named})"); }
+            None => s.push('\n'),
+        }
+    }
+    if let Some(rest) = once.len().checked_sub(AHEAD_LINES).filter(|n| *n > 0) {
+        let _ = writeln!(s, "- {}", mt::more_calendar(l, rest));
+    }
+    s.push('\n');
+    s
 }
 
 fn activity_section(
@@ -1955,8 +2026,9 @@ mod tests {
             (uid, "d".repeat(4000)),
         )
         .unwrap();
-        for _ in 0..20 {
-            crate::log::record(&conn, Some(uid), "event_fired", &"e".repeat(700)).unwrap();
+        for i in 0..20u8 {
+            let detail = format!("{}{}", char::from(b'a' + i), "e".repeat(700));
+            crate::log::record(&conn, Some(uid), "event_fired", &detail).unwrap();
         }
         let out = assemble(&conn, tmp.path(), tmp.path(), uid, "aki", now_ts()).unwrap();
         let block = dynamic(&out);
@@ -2017,5 +2089,62 @@ mod tests {
         assert!(order.ends_with("- ... and 18 more"), "{order}");
         assert!(!order.contains(&"o".repeat(120)), "{order}");
         assert!(block.contains("Wake-ups you may lay today"), "{block}");
+    }
+
+    #[test]
+    fn coming_up_names_the_classes_and_spells_out_a_period_named_exam() {
+        let tmp = cfg_dir();
+        let (conn, uid) = user();
+        let entry = |title: &str, days: Option<i64>, on: Option<&str>| {
+            crate::calendar::create(&conn, uid, crate::calendar::Fields {
+                title: title.into(), kind: "busy".into(), start_time: "08:30".into(), end_time: "10:00".into(),
+                days, on_date: on.map(str::to_owned), ..Default::default()
+            }).unwrap();
+        };
+        entry("P2 · AP Physics C", Some(10), None);
+        entry("P7 · AP Latin", Some(20), None);
+        entry("Finals P2/P7", None, Some("2026-09-02"));
+        entry("Long ago", None, Some("2026-08-01"));
+        entry("Too far", None, Some("2026-10-30"));
+
+        let out = assemble(&conn, tmp.path(), tmp.path(), uid, "aki", now_ts()).unwrap();
+        let section = &out[out.find("# Coming up").expect(&out)..];
+        let section = &section[..section.find("\n\n# ").unwrap()];
+        assert_eq!(
+            section,
+            "# Coming up\n\nClasses: P2 AP Physics C · P7 AP Latin\n- Wed 2026-09-02 08:30-10:00 Finals P2/P7 (P2 AP Physics C, P7 AP Latin)"
+        );
+    }
+
+    #[test]
+    fn no_classes_and_nothing_ahead_leave_no_coming_up_heading() {
+        let tmp = cfg_dir();
+        let (conn, uid) = user();
+        let out = assemble(&conn, tmp.path(), tmp.path(), uid, "aki", now_ts()).unwrap();
+        assert!(!out.contains("# Coming up"), "{out}");
+    }
+
+    #[test]
+    fn activity_alike_but_for_numbers_folds_into_its_newest_line() {
+        let row = |kind: &str, detail: &str| ("t".to_string(), kind.to_string(), detail.to_string());
+        let rows = vec![
+            row("session_round", "session 30 round 3"),
+            row("session_break", "session 30 round 2"),
+            row("session_round", "session 30 round 2"),
+            row("work_session_pointed", "session 30 \"Work time\""),
+            row("work_session_pointed", "session 30 \"Essay\""),
+            row("work_session_pointed", "session 30 \"Work time\""),
+            row("task_done", "\"Essay\""),
+            row("task_done", "\"Lab\""),
+        ];
+        let details: Vec<String> = folded_alike(rows).into_iter().map(|(_, k, d)| format!("{k}: {d}")).collect();
+        assert_eq!(details, [
+            "session_round: session 30 round 3 (\u{d7}2)",
+            "session_break: session 30 round 2",
+            "work_session_pointed: session 30 \"Work time\" (\u{d7}2)",
+            "work_session_pointed: session 30 \"Essay\"",
+            "task_done: \"Essay\"",
+            "task_done: \"Lab\"",
+        ]);
     }
 }

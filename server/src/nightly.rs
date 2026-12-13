@@ -152,6 +152,13 @@ fn run_stages(
     };
     report.stage("chores", at, chores.as_ref().err().inspect(|e| note("chores_error", e)));
 
+    let at = std::time::Instant::now();
+    let merged = {
+        let conn = crate::db_guard(deps.db);
+        crate::notes::merge_alike(&conn, deps.data_dir, username)
+    };
+    report.stage("notes_merge", at, merged.as_ref().err().inspect(|e| note("notes_merge_error", e)));
+
     let lang = crate::text::Lang::for_user(deps.config_dir, username);
     let mut opening = crate::model_text::nightly_opening(lang, date);
     let due = {
@@ -685,7 +692,7 @@ mod tests {
         assert_eq!(
             without_timings(&line),
             "2026-08-31: review=ok, learn=ok, plan=ok, close_day=ok, chores=ok, \
-             session=ok, notes=ok, debrief=written"
+             notes_merge=ok, session=ok, notes=ok, debrief=written"
         );
         assert_ne!(line, without_timings(&line), "every stage carries its own seconds");
     }

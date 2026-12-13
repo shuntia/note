@@ -92,7 +92,16 @@ pub fn run_for_conversation(
         )?
     };
     let lang = crate::text::Lang::for_user(deps.config_dir, &candidate.username);
-    let opening = crate::model_text::summarize_opening(lang, candidate.summary.as_deref());
+    let current = {
+        let conn = crate::db_guard(deps.db);
+        crate::notes::active(&conn, deps.data_dir, &candidate.username, now)?
+    };
+    let shown: Vec<_> = current
+        .iter()
+        .map(|n| (crate::notes::short(&n.id), n.title.as_str(), n.until.as_deref().map(|u| u.get(..10).unwrap_or(u))))
+        .collect();
+    let today = now.to_zoned(crate::triggers::timezone(deps.config_dir, &candidate.username)).date();
+    let opening = crate::model_text::summarize_opening(lang, today, candidate.summary.as_deref(), &shown);
     let out = crate::agent::run_session(
         deps,
         candidate.user_id,
@@ -116,6 +125,60 @@ pub fn run_for_conversation(
     crate::talk::store_summary(&conn, candidate.conversation_id, summary, candidate.through, now)?;
     if let Some(title) = written["title"].as_str() {
         crate::talk::set_title_unless_renamed(&conn, candidate.conversation_id, title)?;
+    }
+    apply_notes(&conn, deps.data_dir, &candidate.username, &written, now)?;
+    Ok(())
+}
+
+const DEFAULT_NOTE_DAYS: i64 = 3;
+const NEAR_PCT: u32 = 70;
+
+/// Applies a summary's `done` and `notes`: a note that names the one it
+/// `replaces`, or is alike to one already there, takes over that note. An
+/// `until` already past counts as none given.
+pub fn apply_notes(
+    conn: &Connection,
+    data_dir: &Path,
+    user: &str,
+    written: &serde_json::Value,
+    now: jiff::Timestamp,
+) -> Result<()> {
+    use crate::notes::{self, Change, NoteError};
+    for id in written["done"].as_array().into_iter().flatten().filter_map(|v| v.as_str()) {
+        match notes::remove(conn, data_dir, user, id) {
+            Ok(()) | Err(NoteError::NotFound(_)) => {}
+            Err(e) => return Err(anyhow::anyhow!(e.to_string())),
+        }
+    }
+    let fallback = notes::stamp(now + jiff::SignedDuration::from_hours(DEFAULT_NOTE_DAYS * 24));
+    for n in written["notes"].as_array().into_iter().flatten() {
+        let Some(text) = n["text"].as_str() else { continue };
+        let until = n["until"]
+            .as_str()
+            .filter(|u| u.parse::<jiff::Timestamp>().is_ok_and(|t| t > now))
+            .map_or_else(|| fallback.clone(), str::to_owned);
+        let named = n["replaces"].as_str();
+        let alike = notes::all(conn, data_dir, user)?.into_iter().find(|old| {
+            named == Some(old.id.as_str())
+                || crate::tools::same_title(&old.title, text)
+                || crate::similar::near(&old.title, text, NEAR_PCT)
+        });
+        let saved = match alike {
+            Some(old) => notes::update(
+                conn,
+                data_dir,
+                user,
+                &old.id,
+                Change { title: Some(text.to_owned()), from: None, until: Some(Some(until)) },
+                now,
+            )
+            .map(drop),
+            None => notes::add(conn, data_dir, user, text, None, Some(until), now).map(drop),
+        };
+        match saved {
+            Ok(()) | Err(NoteError::Invalid(_)) => {}
+            Err(e) => return Err(anyhow::anyhow!(e.to_string())),
+        }
     }
     Ok(())
 }
@@ -510,5 +573,104 @@ mod tests {
         assert!(backed_off(&failures, 7, at("2026-09-17T09:59:00Z")));
         assert!(!backed_off(&failures, 7, at("2026-09-17T10:01:00Z")));
         assert!(!backed_off(&failures, 8, now));
+    }
+
+    fn scripted(args: serde_json::Value) -> MockLLM {
+        MockLLM::scripted(vec![ChatResponse {
+            text: String::new(),
+            tool_calls: vec![ToolCall { id: "1".into(), name: "summary_write".into(), args: args.to_string() }],
+        }])
+    }
+
+    fn quiet_candidate(db: &Mutex<Connection>, tmp: &tempfile::TempDir, said: &str) -> Candidate {
+        let conn = db.lock().unwrap();
+        let id = crate::talk::create(&conn, 1, "t", at("2026-12-07T08:00:00Z")).unwrap();
+        talk(&conn, id, "user", said, "2026-12-07T08:00:00Z");
+        due(&conn, tmp.path(), at("2026-12-07T09:00:00Z")).unwrap().remove(0)
+    }
+
+    #[test]
+    fn a_summary_leaves_the_notes_it_writes_and_ends_the_ones_it_names() {
+        let (db, tmp) = env();
+        let now = at("2026-12-07T09:00:00Z");
+        let old = {
+            let conn = db.lock().unwrap();
+            crate::notes::add(&conn, tmp.path(), "aki", "Has a cold this week", None, None, at("2026-12-06T09:00:00Z")).unwrap()
+        };
+        let candidate = quiet_candidate(&db, &tmp, "finals are the 16th to 18th, latin on the 16th; I'm better now");
+        let llm = scripted(serde_json::json!({
+            "summary": "Aki shared the finals dates and is over the cold.",
+            "notes": [
+                { "text": "Finals Dec 16-18; Latin final Dec 16", "until": "2026-12-18" },
+                { "text": "Wants a check-in after the Latin final" }
+            ],
+            "done": [crate::notes::short(&old.id)]
+        }));
+        run_for_conversation(&deps(&db, &tmp, &llm), &candidate, now).unwrap();
+
+        let opening = &llm.seen()[0].messages;
+        let shown = format!("{opening:?}");
+        assert!(shown.contains(crate::notes::short(&old.id)) && shown.contains("Has a cold this week"), "{shown}");
+
+        let conn = db.lock().unwrap();
+        let mut left = crate::notes::all(&conn, tmp.path(), "aki").unwrap();
+        left.sort_by(|a, b| a.title.cmp(&b.title));
+        let lines: Vec<_> = left.iter().map(|n| n.title.as_str()).collect();
+        assert_eq!(lines, ["Finals Dec 16-18; Latin final Dec 16", "Wants a check-in after the Latin final"]);
+        assert!(left[0].until.as_deref().unwrap().starts_with("2026-12-18"));
+        assert_eq!(left[1].until.as_deref(), Some("2026-12-10T09:00:00Z"), "three days when none is given");
+    }
+
+    #[test]
+    fn a_corrected_note_replaces_the_one_it_corrects() {
+        let (db, tmp) = env();
+        let now = at("2026-12-07T09:00:00Z");
+        let (dated, sick) = {
+            let conn = db.lock().unwrap();
+            let add = |t: &str| crate::notes::add(&conn, tmp.path(), "aki", t, None, None, at("2026-12-06T09:00:00Z")).unwrap();
+            (add("Latin final on Dec 16"), add("Feeling sick and staying home"))
+        };
+        let candidate = quiet_candidate(&db, &tmp, "actually latin is the 17th, and I'm sick, still home");
+        let llm = scripted(serde_json::json!({
+            "summary": "Aki corrected the Latin final date.",
+            "notes": [
+                { "text": "Latin final on Dec 17", "until": "2026-12-17", "replaces": crate::notes::short(&dated.id) },
+                { "text": "Feeling sick, staying home" }
+            ]
+        }));
+        run_for_conversation(&deps(&db, &tmp, &llm), &candidate, now).unwrap();
+
+        let conn = db.lock().unwrap();
+        let mut left = crate::notes::all(&conn, tmp.path(), "aki").unwrap();
+        left.sort_by(|a, b| a.title.cmp(&b.title));
+        let kept: Vec<_> = left.iter().map(|n| (n.id.as_str(), n.title.as_str())).collect();
+        assert_eq!(kept, [(sick.id.as_str(), "Feeling sick, staying home"), (dated.id.as_str(), "Latin final on Dec 17")]);
+    }
+
+    #[test]
+    fn small_talk_leaves_no_notes() {
+        let (db, tmp) = env();
+        let candidate = quiet_candidate(&db, &tmp, "lol nice");
+        let llm = wrote("Aki said hello.");
+        run_for_conversation(&deps(&db, &tmp, &llm), &candidate, at("2026-12-07T09:00:00Z")).unwrap();
+        let conn = db.lock().unwrap();
+        assert!(crate::notes::all(&conn, tmp.path(), "aki").unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_note_whose_end_is_already_past_gets_the_usual_three_days() {
+        let (db, tmp) = env();
+        let now = at("2026-12-07T09:00:00Z");
+        let candidate = quiet_candidate(&db, &tmp, "finals start the 16th");
+        let llm = scripted(serde_json::json!({
+            "summary": "Aki gave the finals start.",
+            "notes": [{ "text": "Finals start Dec 16", "until": "2024-12-16" }]
+        }));
+        run_for_conversation(&deps(&db, &tmp, &llm), &candidate, now).unwrap();
+        let shown = format!("{:?}", llm.seen()[0].messages);
+        assert!(shown.contains("Today: Monday 2026-12-07"), "{shown}");
+        let conn = db.lock().unwrap();
+        let left = crate::notes::all(&conn, tmp.path(), "aki").unwrap();
+        assert_eq!(left[0].until.as_deref(), Some("2026-12-10T09:00:00Z"));
     }
 }

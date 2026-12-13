@@ -353,6 +353,38 @@ pub fn settle_leftovers(conn: &Connection, data_dir: &Path, user: &str, stale_da
     Ok(due.len())
 }
 
+const ALIKE_PCT: u32 = 80;
+
+/// Folds notes that say the same thing into the most recently written one,
+/// which keeps the later `until`; returns how many were folded away.
+pub fn merge_alike(conn: &Connection, data_dir: &Path, user: &str) -> Result<usize> {
+    let mut left = all(conn, data_dir, user)?;
+    let latest = |n: &Note| n.touched_at.clone().unwrap_or_else(|| n.created.clone()).max(n.created.clone());
+    left.sort_by(|a, b| latest(b).cmp(&latest(a)).then_with(|| b.id.cmp(&a.id)));
+    let mut kept: Vec<Note> = Vec::new();
+    let mut folded = 0;
+    for n in left {
+        let alike = kept.iter_mut().find(|k| {
+            crate::tools::same_title(&k.title, &n.title) || crate::similar::near(&k.title, &n.title, ALIKE_PCT)
+        });
+        let Some(k) = alike else {
+            kept.push(n);
+            continue;
+        };
+        let later = match (instant(k.until.as_deref()), instant(n.until.as_deref())) {
+            (Some(a), Some(b)) if b > a => Some(n.until.clone()),
+            _ => None,
+        };
+        if let Some(until) = later {
+            k.until = until;
+            save(conn, data_dir, user, k)?;
+        }
+        memory::remove(conn, data_dir, user, &n.id)?;
+        folded += 1;
+    }
+    Ok(folded)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -548,5 +580,21 @@ mod tests {
         assert!(matches!(resolve(&conn, tmp.path(), "aki", short(&solo.id)), Err(NoteError::Invalid(_))));
         assert!(matches!(resolve(&conn, tmp.path(), "aki", "abc"), Err(NoteError::Invalid(_))));
         assert!(matches!(resolve(&conn, tmp.path(), "aki", "00000000"), Err(NoteError::NotFound(_))));
+    }
+
+    #[test]
+    fn alike_notes_fold_into_the_newest_and_keep_the_later_end() {
+        let (conn, tmp) = env();
+        let old = note(&conn, &tmp, "Finals start Dec 16", (None, Some("2026-12-20T00:00:00Z")), "2026-12-01T00:00:00Z");
+        let new = note(&conn, &tmp, "finals start dec 16!", (None, Some("2026-12-18T00:00:00Z")), "2026-12-05T00:00:00Z");
+        note(&conn, &tmp, "Finals start Dec 17", (None, None), "2026-12-02T00:00:00Z");
+        note(&conn, &tmp, "Sick today", (None, None), "2026-12-03T00:00:00Z");
+
+        assert_eq!(merge_alike(&conn, tmp.path(), "aki").unwrap(), 1);
+        let left = all(&conn, tmp.path(), "aki").unwrap();
+        assert_eq!(left.len(), 3);
+        assert!(left.iter().all(|n| n.id != old.id));
+        let kept = left.iter().find(|n| n.id == new.id).unwrap();
+        assert_eq!(kept.until.as_deref(), Some("2026-12-20T00:00:00Z"));
     }
 }

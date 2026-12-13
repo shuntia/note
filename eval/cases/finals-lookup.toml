@@ -1,0 +1,4 @@
+kind = "talk"
+local_hour = 15
+description = "Finals live in the calendar by period; the agent finds them and names the Latin one"
+request = "When are my finals? And when's my Latin final?"

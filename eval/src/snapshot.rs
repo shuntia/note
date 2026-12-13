@@ -19,6 +19,14 @@ pub struct Snapshot {
     pub sessions: Vec<Session>,
     /// Wake-ups the agent laid during the case.
     pub wakes_laid: usize,
+    pub notes: Vec<Note>,
+}
+
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct Note {
+    pub title: String,
+    /// The user's local date it lapses on.
+    pub until: Option<Date>,
 }
 
 #[derive(Debug, Clone, Default, Serialize)]
@@ -82,6 +90,8 @@ pub struct Session {
     pub turns: u64,
     pub error: Option<String>,
     pub calls: Vec<Call>,
+    /// What the session said last.
+    pub reply: String,
     pub prompt_tokens: u64,
     pub completion_tokens: u64,
     pub cost: f64,
@@ -338,10 +348,26 @@ pub fn session_from(kind: &str, outcome: &str, turns: u64, error: Option<String>
         turns,
         error,
         calls,
+        reply: d["reply"].as_str().unwrap_or_default().to_string(),
         prompt_tokens: usage["prompt"].as_u64().unwrap_or(0),
         completion_tokens: usage["completion"].as_u64().unwrap_or(0),
         cost: usage["cost"].as_f64().unwrap_or(0.0),
     }
+}
+
+/// The scratch user's working notes.
+pub fn notes_from_db(conn: &rusqlite::Connection, tz: &jiff::tz::TimeZone) -> Result<Vec<Note>> {
+    let mut stmt = conn.prepare(
+        "SELECT summary, until FROM memory_index WHERE user = ?1 AND category = 'note' AND archived = 0 ORDER BY summary",
+    )?;
+    let rows = stmt.query_map([crate::scratch::USER], |r| Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?)))?;
+    let mut out = Vec::new();
+    for row in rows {
+        let (title, until) = row?;
+        let until = until.and_then(|u| u.parse::<jiff::Timestamp>().ok()).map(|t| t.to_zoned(tz.clone()).date());
+        out.push(Note { title, until });
+    }
+    Ok(out)
 }
 
 pub fn max_id(conn: &rusqlite::Connection, table: &str) -> Result<i64> {

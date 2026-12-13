@@ -129,13 +129,15 @@ export function Overflow({
       window.clearTimeout(timer)
       from = null
     }
+    const own = (e: Event) => (e.target as Element | null)?.closest?.(row) === el
     const onMenu = (e: MouseEvent) => {
+      if (!own(e)) return
       stop()
       e.preventDefault()
       openAt(e.clientX, e.clientY)
     }
     const onDown = (e: PointerEvent) => {
-      if (e.pointerType !== 'touch') return
+      if (e.pointerType !== 'touch' || !own(e)) return
       from = { x: e.clientX, y: e.clientY }
       timer = window.setTimeout(() => {
         from = null

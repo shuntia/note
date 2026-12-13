@@ -225,7 +225,7 @@ pub(crate) fn embed_texts(raw: &str) -> Vec<Option<String>> {
 
 /// A note's bound as an instant on the user's clock: `None` leaves it alone,
 /// `Some(None)` clears it.
-fn note_when(raw: &str, there: &jiff::tz::TimeZone, user: &jiff::tz::TimeZone) -> Option<Option<String>> {
+pub(super) fn note_when(raw: &str, there: &jiff::tz::TimeZone, user: &jiff::tz::TimeZone) -> Option<Option<String>> {
     let s = raw.trim();
     if s.is_empty() {
         return Some(None);
