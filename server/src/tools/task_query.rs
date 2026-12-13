@@ -695,7 +695,7 @@ fn children_rows(node: &crate::tasks::TaskNode, tz: &jiff::tz::TimeZone, depth: 
 
 #[cfg(test)]
 mod tests {
-    use crate::tools::testkit::{ctx, env, saved, talk};
+    use crate::tools::testkit::{ctx, env, read, saved, talk};
     use crate::tools::{dispatch, SessionKind, ToolCtx};
     use serde_json::{json, Value};
 
@@ -715,7 +715,7 @@ mod tests {
             {"title": "Unit 2", "children": ["L3"]}
         ]}));
         make(&conn, &tmp, &json!({"title": "Dentist"}));
-        let out = talk(&conn, &tmp, "task_find", json!({}));
+        let out = read(&conn, &tmp, "task_find", json!({}));
         assert_eq!(out["total"], 2);
         let row = out["items"].as_array().unwrap().iter().find(|r| r["id"] == course).unwrap();
         assert_eq!(row["leaves"], "1/3");
@@ -723,10 +723,10 @@ mod tests {
         assert_eq!(row["next_due"]["due"], "2099-11-06");
         assert_eq!(row["children"].as_array().unwrap().len(), 2);
         assert_eq!(row["children"][0]["leaves"], "1/2", "depth 1 stops at the units");
-        let deep = talk(&conn, &tmp, "task_find", json!({"depth": 2}));
+        let deep = read(&conn, &tmp, "task_find", json!({"depth": 2}));
         let row = deep["items"].as_array().unwrap().iter().find(|r| r["id"] == course).unwrap();
         assert_eq!(row["children"][0]["children"][1]["title"], "L2");
-        let flat = talk(&conn, &tmp, "task_find", json!({"depth": 0}));
+        let flat = read(&conn, &tmp, "task_find", json!({"depth": 0}));
         assert!(flat["items"][0].get("children").is_none());
     }
 
@@ -735,10 +735,10 @@ mod tests {
         let (conn, tmp) = env("UTC");
         make(&conn, &tmp, &json!({"title": "Visual Arts", "children": [{"title": "Unit 2", "children": ["Lesson 3 shading"]}]}));
         make(&conn, &tmp, &json!({"title": "Shading pencils"}));
-        let out = talk(&conn, &tmp, "task_find", json!({"query": "SHADING"}));
+        let out = read(&conn, &tmp, "task_find", json!({"query": "SHADING"}));
         assert_eq!(titles(&out), ["Shading pencils", "Lesson 3 shading"]);
         assert_eq!(out["items"][1]["path"], "Visual Arts › Unit 2 › Lesson 3 shading");
-        let miss = talk(&conn, &tmp, "task_find", json!({"query": "pottery"}));
+        let miss = read(&conn, &tmp, "task_find", json!({"query": "pottery"}));
         assert_eq!(miss["total"], 0);
         assert!(miss["warnings"][0].as_str().unwrap().contains("nothing matched"));
     }
@@ -748,7 +748,7 @@ mod tests {
         let (conn, tmp) = env("UTC");
         let id = make(&conn, &tmp, &json!({"title": "email landlord", "description": "about the window", "notes": "fridge",
             "now": true, "due": "2099-01-02", "children": [{"title": "find the thread", "minutes": 5, "state": "done"}, {"title": "send", "minutes": 10}]}));
-        let out = talk(&conn, &tmp, "task_find", json!({"id": id}));
+        let out = read(&conn, &tmp, "task_find", json!({"id": id}));
         let item = &out["item"];
         assert_eq!(item["title"], "email landlord");
         assert_eq!(item["notes"], "fridge");
@@ -761,15 +761,15 @@ mod tests {
         assert_eq!(item["children"][0]["state"], "done");
         assert_eq!(item["children"][1]["due"], "2099-01-02", "a child shows its effective due");
         let child = item["children"][1]["id"].as_i64().unwrap();
-        assert_eq!(talk(&conn, &tmp, "task_find", json!({"id": child}))["item"]["path"], "email landlord › send");
-        let both = talk(&conn, &tmp, "task_find", json!({"id": [id, 9999]}));
+        assert_eq!(read(&conn, &tmp, "task_find", json!({"id": child}))["item"]["path"], "email landlord › send");
+        let both = read(&conn, &tmp, "task_find", json!({"id": [id, 9999]}));
         assert_eq!(both["total"], 1);
         assert_eq!(both["warnings"][0], "no task 9999");
-        let miss = talk(&conn, &tmp, "task_find", json!({"id": 9999}));
+        let miss = read(&conn, &tmp, "task_find", json!({"id": 9999}));
         assert_eq!(miss["total"], 0);
-        let by_title = talk(&conn, &tmp, "task_find", json!({"id": "Email Landlord"}));
+        let by_title = read(&conn, &tmp, "task_find", json!({"id": "Email Landlord"}));
         assert_eq!(by_title["item"]["id"], id);
-        assert_eq!(talk(&conn, &tmp, "task_find", json!({"task_id": id}))["item"]["id"], id);
+        assert_eq!(read(&conn, &tmp, "task_find", json!({"task_id": id}))["item"]["id"], id);
     }
 
     #[test]
@@ -780,24 +780,24 @@ mod tests {
         let soon = make(&conn, &tmp, &json!({"title": "soon", "due": "+30min"}));
         let top = make(&conn, &tmp, &json!({"title": "top", "urgency": "urgent", "category": "School"}));
         let late = make(&conn, &tmp, &json!({"title": "has a late part", "children": [{"title": "part", "due": "2020-01-02"}]}));
-        let out = talk(&conn, &tmp, "task_find", json!({"sort": "urgency"}));
+        let out = read(&conn, &tmp, "task_find", json!({"sort": "urgency"}));
         let order: Vec<i64> = out["items"].as_array().unwrap().iter().map(|t| t["id"].as_i64().unwrap()).collect();
         assert_eq!(order, [top, late, soon, plain, low]);
-        let overdue = talk(&conn, &tmp, "task_find", json!({"overdue": true}));
+        let overdue = read(&conn, &tmp, "task_find", json!({"overdue": true}));
         assert_eq!(overdue["items"][0]["path"], "has a late part › part", "{overdue}");
-        assert_eq!(talk(&conn, &tmp, "task_find", json!({"overdue": false}))["items"].as_array().unwrap().len(), 4);
-        assert_eq!(talk(&conn, &tmp, "task_find", json!({"sort": "due"}))["items"][0]["id"], late, "a root is as due as its parts");
-        assert_eq!(talk(&conn, &tmp, "task_find", json!({"urgency": "HIGH"}))["total"], 1);
-        assert_eq!(talk(&conn, &tmp, "task_find", json!({"category": "School"}))["total"], 1);
-        assert_eq!(talk(&conn, &tmp, "task_find", json!({"due_before": "tomorrow"}))["total"], 2);
-        assert_eq!(talk(&conn, &tmp, "task_find", json!({"limit": 2}))["items"].as_array().unwrap().len(), 2);
-        let bad = talk(&conn, &tmp, "task_find", json!({"sort": "random", "due_before": "friday-ish", "colour": 1}));
+        assert_eq!(read(&conn, &tmp, "task_find", json!({"overdue": false}))["items"].as_array().unwrap().len(), 4);
+        assert_eq!(read(&conn, &tmp, "task_find", json!({"sort": "due"}))["items"][0]["id"], late, "a root is as due as its parts");
+        assert_eq!(read(&conn, &tmp, "task_find", json!({"urgency": "HIGH"}))["total"], 1);
+        assert_eq!(read(&conn, &tmp, "task_find", json!({"category": "School"}))["total"], 1);
+        assert_eq!(read(&conn, &tmp, "task_find", json!({"due_before": "tomorrow"}))["total"], 2);
+        assert_eq!(read(&conn, &tmp, "task_find", json!({"limit": 2}))["items"].as_array().unwrap().len(), 2);
+        let bad = read(&conn, &tmp, "task_find", json!({"sort": "random", "due_before": "friday-ish", "colour": 1}));
         assert_eq!(bad["total"], 5);
         assert_eq!(bad["warnings"].as_array().unwrap().len(), 3);
         talk(&conn, &tmp, "task_save", json!({"tasks": [{"id": plain, "state": "done"}]}));
-        assert_eq!(talk(&conn, &tmp, "task_find", json!({"state": "complete"}))["items"][0]["id"], plain);
-        assert_eq!(talk(&conn, &tmp, "task_find", json!({"state": "any"}))["total"], 5);
-        assert_eq!(talk(&conn, &tmp, "task_find", json!({"is_now": false}))["total"], 4);
+        assert_eq!(read(&conn, &tmp, "task_find", json!({"state": "complete"}))["items"][0]["id"], plain);
+        assert_eq!(read(&conn, &tmp, "task_find", json!({"state": "any"}))["total"], 5);
+        assert_eq!(read(&conn, &tmp, "task_find", json!({"is_now": false}))["total"], 4);
     }
 
     #[test]
@@ -806,15 +806,15 @@ mod tests {
         let unit = make(&conn, &tmp, &json!({"title": "Unit 4", "due": "2099-11-13", "children": ["Read", {"title": "Problem set 4", "due": "2099-10-23"}]}));
         let essay = make(&conn, &tmp, &json!({"title": "Essay", "due": "2099-10-23", "category": "History"}));
         make(&conn, &tmp, &json!({"title": "Gym bag", "due": "2099-10-22"}));
-        let friday = talk(&conn, &tmp, "task_find", json!({"due": "2099-10-23"}));
+        let friday = read(&conn, &tmp, "task_find", json!({"due": "2099-10-23"}));
         assert_eq!(titles(&friday), ["Essay", "Problem set 4"], "{friday}");
         assert_eq!(friday["items"][1]["path"], "Unit 4 › Problem set 4");
         assert!(!friday["items"].as_array().unwrap().iter().any(|i| i["id"] == unit));
-        let window = talk(&conn, &tmp, "task_find", json!({"due_after": "2099-10-23", "due_before": "2099-10-24"}));
+        let window = read(&conn, &tmp, "task_find", json!({"due_after": "2099-10-23", "due_before": "2099-10-24"}));
         assert_eq!(titles(&window), titles(&friday));
-        let before = talk(&conn, &tmp, "task_find", json!({"due_before": "2099-10-23"}));
+        let before = read(&conn, &tmp, "task_find", json!({"due_before": "2099-10-23"}));
         assert_eq!(titles(&before), ["Gym bag"], "due_before leaves its own day out");
-        let history = talk(&conn, &tmp, "task_find", json!({"due": "2099-10-23", "category": "History"}));
+        let history = read(&conn, &tmp, "task_find", json!({"due": "2099-10-23", "category": "History"}));
         assert_eq!(history["items"][0]["id"], essay);
         assert_eq!(history["total"], 1);
     }
@@ -824,11 +824,11 @@ mod tests {
         let (conn, tmp) = env("UTC");
         make(&conn, &tmp, &json!({"title": "Essay draft", "category": "History", "due": "2099-10-23"}));
         make(&conn, &tmp, &json!({"title": "Essay outline", "category": "English", "state": "done"}));
-        assert_eq!(talk(&conn, &tmp, "task_find", json!({"query": "essay"}))["total"], 2);
-        assert_eq!(titles(&talk(&conn, &tmp, "task_find", json!({"query": "essay", "state": "done"}))), ["Essay outline"]);
-        assert_eq!(titles(&talk(&conn, &tmp, "task_find", json!({"query": "essay", "category": "History"}))), ["Essay draft"]);
-        assert_eq!(talk(&conn, &tmp, "task_find", json!({"query": "essay", "due": "2099-10-24"}))["total"], 0);
-        let sorted = talk(&conn, &tmp, "task_find", json!({"query": "essay", "sort": "due"}));
+        assert_eq!(read(&conn, &tmp, "task_find", json!({"query": "essay"}))["total"], 2);
+        assert_eq!(titles(&read(&conn, &tmp, "task_find", json!({"query": "essay", "state": "done"}))), ["Essay outline"]);
+        assert_eq!(titles(&read(&conn, &tmp, "task_find", json!({"query": "essay", "category": "History"}))), ["Essay draft"]);
+        assert_eq!(read(&conn, &tmp, "task_find", json!({"query": "essay", "due": "2099-10-24"}))["total"], 0);
+        let sorted = read(&conn, &tmp, "task_find", json!({"query": "essay", "sort": "due"}));
         assert!(sorted["warnings"][0].as_str().unwrap().starts_with("sort was ignored"), "{sorted}");
     }
 
@@ -868,7 +868,7 @@ mod tests {
         let (conn, tmp) = env("UTC");
         let id = make(&conn, &tmp, &json!({"title": "biology"}));
         let scoped = ToolCtx { task_scope: Some(id), ..ctx(&tmp) };
-        let e = dispatch(&conn, &scoped, SessionKind::Talk, "task_find", "{}").unwrap_err();
+        let e = dispatch(&conn, &scoped, SessionKind::Talk, "find", r#"{"in":"task"}"#).unwrap_err();
         assert_eq!(e.kind, "rejected");
     }
 }

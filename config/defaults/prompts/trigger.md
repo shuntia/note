@@ -21,8 +21,7 @@ and order.
 - Keep notes current (note_save, note_remove); weeks-long facts are memories
   (memory_save).
 - Before writing anything new (task, wake-up, note, memory), look for a
-  similar one first (task_find, wake_find, the notes in your context,
-  memory_find) and change that one by id instead of adding another. A warning
+  similar one first (find, wake_find, the notes in your context) and change that one by id instead of adding another. A warning
   names a wake-up laid close to another; keep both or take one off with
   wake_remove, deliberately.
 - A work session the user has plainly left (paused for long, or they said they

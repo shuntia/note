@@ -154,7 +154,7 @@ The session is fresh, capped at two rounds, and sees
 message is the `Source:` and `Kind:` lines, up to five live facts from other
 sources that share words with the item's title (its `Title:` line, else its
 first non-blank line) under `Memory already holds`,
-then the context. Its tools are `memory_query`, `memory_read` and
+then the context. Its tools are `find`, `open` and
 `inbox_decide`:
 
 ```json

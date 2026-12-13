@@ -25,7 +25,7 @@ pub const MAX_BODY: usize = tools::MAX_ARGS_BYTES + 4 * 1024;
 const TTL_MS: u64 = 5 * 60 * 1000;
 const MAX_CLIENT_NAME: usize = 64;
 pub const MAX_QUERY_BYTES: usize = 1024;
-const QUERY_FIELDS: &[&str] = &["query", "q", "search", "text"];
+const QUERY_FIELDS: &[&str] = &["query", "q", "search", "text", "question", "words"];
 
 const META_VERSION: &str = "io.modelcontextprotocol/protocolVersion";
 const META_CLIENT: &str = "io.modelcontextprotocol/clientInfo";
@@ -317,10 +317,10 @@ fn landed(value: &Value) -> bool {
     }
 }
 
-/// A `memory_find` query is embedded before it runs, so its length is held
+/// A `find` query is embedded before it runs, so its length is held
 /// down first.
 fn query_fits(name: &str, raw: &str) -> Result<(), ToolError> {
-    if name != "memory_find" {
+    if name != "find" {
         return Ok(());
     }
     let args: Value = serde_json::from_str(raw).unwrap_or_default();
@@ -473,7 +473,7 @@ mod tests {
     #[test]
     fn a_read_token_is_offered_the_finds_and_the_context_only() {
         let names = |scope| tool_list(scope).iter().map(|t| t["name"].as_str().unwrap().to_string()).collect::<Vec<_>>();
-        assert_eq!(names(Scope::Read), ["find", "task_find", "goal_find", "calendar_find", "day_find", "memory_find", "context_read"]);
+        assert_eq!(names(Scope::Read), ["find", "open", "context_read"]);
         let all = names(Scope::Write);
         assert_eq!(all, tools::registry(SessionKind::Mcp));
         assert!(tool_list(Scope::Write).iter().all(|t| t["inputSchema"].is_object() && t.get("input_schema").is_none()));

@@ -77,10 +77,10 @@ side is never marked.
 
 ## The session
 
-Its own session kind with read-only tools: `task_list`, `task_search`,
-`task_read` when `tasks` is on; `plan_list` and `calendar_list` when `today`
-is; `goal_list` when `goals` is; `share_note` when `notes` is. `plan_list` and
-`calendar_list` refuse dates outside the horizon. The owner's trigger points
+Its own session kind with read-only tools: `task_find` when `tasks` is on;
+`day_find` and `calendar_find` when `today` is; `goal_find` when `goals` is;
+`share_note` when `notes` is. `day_find` and `calendar_find` refuse dates
+outside the horizon. The owner's trigger points
 are left out entirely; a block for a task outside the shared categories is
 `{"kind":"busy","start","end","status"}`, and every other block carries
 `task_title`.

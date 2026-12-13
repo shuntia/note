@@ -691,7 +691,7 @@ pub fn remove(conn: &Connection, ctx: &ToolCtx, raw: &str) -> Result<Value, Tool
 
 #[cfg(test)]
 mod tests {
-    use crate::tools::testkit::{call, ctx, env, saved, talk};
+    use crate::tools::testkit::{call, ctx, env, read, saved, talk};
     use crate::tools::{dispatch, registry, schemas, SessionKind, ToolCtx};
     use serde_json::json;
 
@@ -723,11 +723,11 @@ mod tests {
         assert_eq!(entry(&conn, id).days, 31);
         talk(&conn, &tmp, "calendar_save", json!({"entries": [{"id": id, "days": "weekends", "quiet": false}]}));
         assert_eq!((entry(&conn, id).day_names, entry(&conn, id).quiet), (vec!["sat", "sun"], false));
-        let out = talk(&conn, &tmp, "calendar_find", json!({"date": "2026-09-18", "days": 3}));
+        let out = read(&conn, &tmp, "calendar_find", json!({"date": "2026-09-18", "days": 3}));
         assert_eq!(out["items"][0]["days"], json!(["sat", "sun"]));
         assert!(out["days"][0]["occurrences"].as_array().unwrap().is_empty(), "2026-09-18 is a Friday");
         assert_eq!(out["days"][1]["occurrences"][0]["title"], "school");
-        let out = talk(&conn, &tmp, "calendar_find", json!({"days": 30}));
+        let out = read(&conn, &tmp, "calendar_find", json!({"days": 30}));
         assert_eq!(out["days"].as_array().unwrap().len(), 14);
         assert!(out["warnings"][0].as_str().unwrap().contains("1 to 14"));
     }
@@ -859,9 +859,9 @@ mod tests {
 
     #[test]
     fn a_wake_up_reads_the_calendar_and_changes_nothing() {
-        assert_eq!(registry(SessionKind::Trigger).iter().filter(|t| t.starts_with("calendar_")).count(), 1);
+        assert_eq!(registry(SessionKind::Trigger).iter().filter(|t| t.starts_with("calendar_")).count(), 0);
         let (conn, tmp) = env("UTC");
-        call(&conn, &tmp, SessionKind::Trigger, "calendar_find", "{}").unwrap();
+        call(&conn, &tmp, SessionKind::Trigger, "find", r#"{"in":"calendar"}"#).unwrap();
         for name in ["calendar_save", "calendar_remove"] {
             assert_eq!(call(&conn, &tmp, SessionKind::Trigger, name, SCHOOL).unwrap_err().kind, "forbidden", "{name}");
         }

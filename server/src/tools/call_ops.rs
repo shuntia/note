@@ -121,7 +121,7 @@ pub fn gate(s: &Situation) -> Gate {
 
 const PREPARE: &str = "Prepare the call before it rings: anticipate what it will cover — the reason, \
     the likely follow-ups, the tasks, events, goals and people involved — and fetch that now, in one \
-    round (memory_find, task_find, calendar_find, day_find). Judge \
+    round (find, open). Judge \
     from what comes back whether you could hold the conversation without looking anything up; if \
     not, gather more, or write to the user instead.";
 
@@ -392,7 +392,7 @@ mod tests {
         assert_eq!(out["allowed"], true);
         assert_eq!(out["would_ring"], serde_json::json!(["the web app"]));
         let prepare = out["prepare"].as_str().unwrap();
-        assert!(prepare.contains("anticipate") && prepare.contains("task_find"), "{prepare}");
+        assert!(prepare.contains("anticipate") && prepare.contains("find"), "{prepare}");
         assert!(out["next"].as_str().unwrap().contains("brief"), "{out}");
         assert_eq!(out["opening_style"], crate::model_text::call_opening_style(Lang::En));
         assert!(out.get("said").is_none() && !is_confirmed(&out.to_string()));

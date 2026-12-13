@@ -324,11 +324,11 @@ leave partial state.
 
 | Tools | Offered to |
 |---|---|
-| `task_find`, `goal_find`, `calendar_find`, `day_find` | talk, nightly, trigger, call, share |
+| `find`, `open` | talk, nightly, trigger, call, mcp, inbox, brief |
+| `task_find`, `goal_find`, `calendar_find`, `day_find` | share |
 | `task_save` | talk, nightly, trigger, call |
 | `task_remove`, `goal_save`, `goal_remove`, `calendar_save`, `calendar_remove` | talk, nightly, call |
 | `day_save`, `day_remove`, `wake_find`, `wake_save`, `wake_remove` | talk, nightly, trigger, call |
-| `memory_find` | talk, nightly, trigger, call, inbox |
 | `memory_save` | talk, nightly, trigger, call, review |
 | `memory_remove`, `note_save`, `note_remove` | talk, nightly, trigger, call |
 | `context_edit` | talk, nightly |
@@ -345,8 +345,14 @@ Details:
 
 - Writes answer `{ok, saved, adjusted, ignored, refused, warnings}`; an empty
   save is refused with an example of the list it takes.
+- `find` is every lookup: `query` searches tasks, goals, calendar, plans,
+  memories and past chats; `from`/`to` (or `on`) lists each day's plan and
+  calendar and the tasks due; `in` narrows to one source. Each hit carries a
+  ref (`task:12`, `goal:3`, `calendar:45`, `day:2026-12-17`, `memory:<id>`,
+  `chat:8`) that `open` reads in full, up to ten at once. Share sessions keep
+  the per-kind `*_find` tools, which enforce the link's scope and horizon.
 - `day_*` hold task items, routines and calendar events; a wake-up sent there
-  is refused with a pointer to `wake_*`. `day_find` only counts the wake-ups
+  is refused with a pointer to `wake_*`. A listed day only counts the wake-ups
   waiting; `wake_find` lists every one ahead with its id, note, ring and
   `cancel_on` (`reply`, `task` or `event`).
 - `memory_*` hold long-term facts; a working note sent there is refused with a

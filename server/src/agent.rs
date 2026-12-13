@@ -1552,7 +1552,7 @@ mod tests {
                         name: "task_save".into(),
                         args: r#"{"tasks":[{"title":"buy milk"}]}"#.into(),
                     },
-                    ToolCall { id: "c2".into(), name: "memory_find".into(), args: "[1".into() },
+                    ToolCall { id: "c2".into(), name: "find".into(), args: "[1".into() },
                 ],
             },
             ChatResponse { text: "done".into(), tool_calls: vec![] },
@@ -1576,8 +1576,8 @@ mod tests {
                 "thinking:a task, then a lookup",
                 "call:0:task_save",
                 "result:0:task_save:false",
-                "call:1:memory_find",
-                "result:1:memory_find:true",
+                "call:1:find",
+                "result:1:find:true",
                 "reply:done",
             ]
         );
@@ -1799,7 +1799,7 @@ mod tests {
             batch_call(
                 "b1",
                 &serde_json::json!([
-                    { "tool": "task_find2", "args": {} },
+                    { "tool": "find2", "args": { "in": "task" } },
                     { "tool": "task_save", "args": { "tasks": [{ "id": 999, "state": "done" }, { "title": "call the dentist" }] } },
                 ]),
             ),
@@ -1811,7 +1811,7 @@ mod tests {
         let (result, _) = batch_result(&llm, 2);
         let results = result["results"].as_array().unwrap();
         assert_eq!(results[0]["ok"], true);
-        assert_eq!(results[0]["result"]["total"], 1);
+        assert_eq!(results[0]["result"]["task"]["total"], 1);
         assert_eq!(results[1]["ok"], false, "a refused item marks the call not ok");
         assert_eq!(results[1]["result"]["saved"][0]["title"], "call the dentist");
         assert!(out.steps.iter().all(|s| !s.is_error));
@@ -1934,7 +1934,7 @@ mod tests {
             text: "looping".into(),
             tool_calls: vec![ToolCall {
                 id: "c".into(),
-                name: "memory_find".into(),
+                name: "find".into(),
                 args: r#"{"query":"x"}"#.into(),
             }],
         };
@@ -1966,7 +1966,7 @@ mod tests {
             text: "looping".into(),
             tool_calls: vec![ToolCall {
                 id: "c".into(),
-                name: "memory_find".into(),
+                name: "find".into(),
                 args: r#"{"query":"x"}"#.into(),
             }],
         };
@@ -2074,14 +2074,14 @@ mod tests {
             tool_calls: vec![ToolCall { id: id.into(), name: name.into(), args: args.into() }],
         };
         let llm = MockLLM::scripted(vec![
-            call("a", "task_find", "{}"),
-            call("b", "task_find", "{ }"),
+            call("a", "find", r#"{"in":"task"}"#),
+            call("b", "find", r#"{ "in" : "task" }"#),
             call("c", "task_save", r#"{"tasks":[{"title":"milk"}]}"#),
-            call("d", "task_find", "{}"),
+            call("d", "find", r#"{"in":"task"}"#),
             call("e", "goal_save", r#"{"goals":[{"title":"move"}]}"#),
-            call("f", "task_find", "{}"),
-            call("g", "memory_find", "[1"),
-            call("h", "memory_find", "[1"),
+            call("f", "find", r#"{"in":"task"}"#),
+            call("g", "find", "[1"),
+            call("h", "find", "[1"),
             ChatResponse { text: "done".into(), tool_calls: vec![] },
         ]);
         run_session(&deps(&db, &tmp, &llm), 1, "aki", SessionKind::Talk, now(), &[], "hi").unwrap();
@@ -2101,7 +2101,7 @@ mod tests {
         let (db, tmp) = env();
         let lookup = |n: usize| ChatResponse {
             text: String::new(),
-            tool_calls: vec![ToolCall { id: format!("c{n}"), name: "memory_find".into(), args: format!(r#"{{"query":"q{n}"}}"#) }],
+            tool_calls: vec![ToolCall { id: format!("c{n}"), name: "find".into(), args: format!(r#"{{"query":"q{n}"}}"#) }],
         };
         let mut script: Vec<_> = (0..LOOKUP_ROUNDS).map(lookup).collect();
         script.push(ChatResponse { text: "ok".into(), tool_calls: vec![] });
@@ -2201,7 +2201,7 @@ mod tests {
             text: String::new(),
             tool_calls: vec![ToolCall {
                 id: "c".into(),
-                name: "memory_find".into(),
+                name: "find".into(),
                 args: r#"{"query":"x"}"#.into(),
             }],
         };
@@ -2225,7 +2225,7 @@ mod tests {
             text: String::new(),
             tool_calls: vec![ToolCall {
                 id: "c".into(),
-                name: "memory_find".into(),
+                name: "find".into(),
                 args: r#"{"query":"x"}"#.into(),
             }],
         };
@@ -2254,7 +2254,7 @@ mod tests {
         let caller = FakeCaller(Default::default());
         let lookup = |n: usize| ChatResponse {
             text: String::new(),
-            tool_calls: vec![ToolCall { id: format!("l{n}"), name: "memory_find".into(), args: r#"{"query":"x"}"#.into() }],
+            tool_calls: vec![ToolCall { id: format!("l{n}"), name: "find".into(), args: r#"{"query":"x"}"#.into() }],
         };
         let mut script = vec![ChatResponse {
             text: String::new(),
@@ -2272,7 +2272,7 @@ mod tests {
         let (db, tmp) = env();
         let lookup = |n: usize| ChatResponse {
             text: String::new(),
-            tool_calls: vec![ToolCall { id: format!("l{n}"), name: "memory_find".into(), args: r#"{"query":"x"}"#.into() }],
+            tool_calls: vec![ToolCall { id: format!("l{n}"), name: "find".into(), args: r#"{"query":"x"}"#.into() }],
         };
         let llm = MockLLM::scripted((0..TALK_MAX_TURNS).map(lookup).collect());
         run_session(&deps(&db, &tmp, &llm), 1, "aki", SessionKind::Talk, now(), &[], "hi").unwrap();
@@ -2533,7 +2533,7 @@ mod tests {
                 &serde_json::json!([
                     { "tool": "batch", "args": { "calls": [] } },
                     { "tool": "say", "args": { "text": "hello" } },
-                    { "tool": "memory_find", "args": { "query": "school" } },
+                    { "tool": "find", "args": { "query": "school" } },
                 ]),
             ),
             ChatResponse {
@@ -2568,7 +2568,7 @@ mod tests {
 
         assert_eq!(out.tool_calls, 2, "a refused call never runs");
         let names: Vec<&str> = out.steps.iter().map(|s| s.name.as_str()).collect();
-        assert_eq!(names, vec!["memory_find", "stay_quiet"]);
+        assert_eq!(names, vec!["find", "stay_quiet"]);
         assert!(out.reply.contains("quiet"), "a batch ended the session: {}", out.reply);
     }
 
@@ -2846,7 +2846,7 @@ mod tests {
         let llm = MockLLM::scripted(vec![
             ChatResponse {
                 text: String::new(),
-                tool_calls: vec![ToolCall { id: "c1".into(), name: "task_find".into(), args: "{}".into() }],
+                tool_calls: vec![ToolCall { id: "c1".into(), name: "find".into(), args: r#"{"in":"task"}"#.into() }],
             },
             ChatResponse {
                 text: String::new(),
@@ -2873,7 +2873,7 @@ mod tests {
         let llm = MockLLM::scripted(vec![
             ChatResponse {
                 text: String::new(),
-                tool_calls: vec![ToolCall { id: "c1".into(), name: "memory_find".into(), args: r#"{"query":"x"}"#.into() }],
+                tool_calls: vec![ToolCall { id: "c1".into(), name: "find".into(), args: r#"{"query":"x"}"#.into() }],
             },
         ]);
         let _ = run_session(&deps(&db, &tmp, &llm), 1, "aki", SessionKind::Inbox, now(), &[], "item");
@@ -2938,7 +2938,7 @@ mod tests {
             text: "looping".into(),
             tool_calls: vec![ToolCall {
                 id: "c".into(),
-                name: "memory_find".into(),
+                name: "find".into(),
                 args: r#"{"query":"x"}"#.into(),
             }],
         };
@@ -3356,7 +3356,7 @@ mod tests {
     #[test]
     fn a_round_cut_by_a_stream_limit_is_followed_by_the_reply_round() {
         let (db, tmp) = env();
-        let llm = CutsFirstRound { rounds: Mutex::default(), cuts: true, spend: 0, first: one_call("a", "task_find", "{}") };
+        let llm = CutsFirstRound { rounds: Mutex::default(), cuts: true, spend: 0, first: one_call("a", "find", r#"{"in":"task"}"#) };
         let out = run_session(&deps(&db, &tmp, &llm), 1, "aki", SessionKind::Talk, now(), &[], "hi").unwrap();
         assert_eq!(out.reply, "In short: yes.");
         assert!(out.steps.is_empty(), "the cut round's call is not run");
@@ -3366,7 +3366,7 @@ mod tests {
     #[test]
     fn a_turn_past_its_completion_tokens_must_answer_next() {
         let (db, tmp) = env();
-        let llm = CutsFirstRound { rounds: Mutex::default(), cuts: false, spend: TALK_COMPLETION_CAP, first: one_call("a", "task_find", "{}") };
+        let llm = CutsFirstRound { rounds: Mutex::default(), cuts: false, spend: TALK_COMPLETION_CAP, first: one_call("a", "find", r#"{"in":"task"}"#) };
         let out = run_session(&deps(&db, &tmp, &llm), 1, "aki", SessionKind::Talk, now(), &[], "hi").unwrap();
         assert_eq!(out.reply, "In short: yes.");
         assert_eq!(*llm.rounds.lock().unwrap(), [false, true]);

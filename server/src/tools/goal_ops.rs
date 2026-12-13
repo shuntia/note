@@ -458,7 +458,7 @@ pub fn remove(conn: &Connection, ctx: &ToolCtx, raw: &str) -> Result<Value, Tool
 
 #[cfg(test)]
 mod tests {
-    use crate::tools::testkit::{call, ctx, env, saved, talk, task};
+    use crate::tools::testkit::{call, ctx, env, read, saved, talk, task};
     use crate::tools::{dispatch, registry, SessionKind, ToolCtx};
     use serde_json::{json, Value};
 
@@ -580,17 +580,17 @@ mod tests {
         let goal = saved(&out, "0");
         assert_eq!(out["saved"][0]["kind"], "goal");
         assert_eq!(crate::goals::get(&conn, 1, goal).unwrap().unwrap().due_at.as_deref(), Some("2099-11-01T14:59:00Z"));
-        let found = talk(&conn, &tmp, "goal_find", json!({}));
+        let found = read(&conn, &tmp, "goal_find", json!({}));
         assert_eq!(found["total"], 1);
         assert_eq!(found["items"][0]["tasks"], 2);
         assert_eq!(found["items"][0]["next_task"]["title"], "form");
-        let one = talk(&conn, &tmp, "goal_find", json!({"id": goal}));
+        let one = read(&conn, &tmp, "goal_find", json!({"id": goal}));
         assert_eq!(one["item"]["task_list"].as_array().unwrap().len(), 2);
         let out = talk(&conn, &tmp, "goal_save", json!({"goals": [{"id": "Get into the  programme", "state": "reached"}]}));
         assert_eq!(out["saved"][0]["op"], "updated");
-        assert_eq!(talk(&conn, &tmp, "goal_find", json!({}))["total"], 0);
-        assert_eq!(talk(&conn, &tmp, "goal_find", json!({"state": "any"}))["total"], 1);
-        let essay = saved(&talk(&conn, &tmp, "task_find", json!({"query": "essay"})).pipe_items(), "x");
+        assert_eq!(read(&conn, &tmp, "goal_find", json!({}))["total"], 0);
+        assert_eq!(read(&conn, &tmp, "goal_find", json!({"state": "any"}))["total"], 1);
+        let essay = saved(&read(&conn, &tmp, "task_find", json!({"query": "essay"})).pipe_items(), "x");
         let out = talk(&conn, &tmp, "goal_remove", json!({"ids": [goal, 999]}));
         assert_eq!(out["removed"][0]["id"], goal);
         assert_eq!(out["refused"][0]["why"], "no goal 999");
@@ -628,15 +628,15 @@ mod tests {
         let id = saved(&out, "0");
         talk(&conn, &tmp, "goal_save", json!({"goals": [{"goal_id": id, "state": "complete"}]}));
         assert_eq!(crate::goals::get(&conn, 1, id).unwrap().unwrap().state, "done");
-        assert_eq!(talk(&conn, &tmp, "goal_find", json!({"state": "done"}))["total"], 1);
-        assert_eq!(talk(&conn, &tmp, "goal_find", json!({"id": "Bare Object"}))["item"]["id"], id);
-        let miss = talk(&conn, &tmp, "goal_find", json!({"id": "nope"}));
+        assert_eq!(read(&conn, &tmp, "goal_find", json!({"state": "done"}))["total"], 1);
+        assert_eq!(read(&conn, &tmp, "goal_find", json!({"id": "Bare Object"}))["item"]["id"], id);
+        let miss = read(&conn, &tmp, "goal_find", json!({"id": "nope"}));
         assert_eq!((miss["total"].as_i64(), miss["warnings"][0].as_str()), (Some(0), Some("no goal titled \"nope\"")));
     }
 
     #[test]
     fn the_goal_tools_sit_where_the_user_can_be_asked() {
-        for name in ["goal_find", "goal_save", "goal_remove"] {
+        for name in ["goal_save", "goal_remove"] {
             for kind in [SessionKind::Talk, SessionKind::Nightly, SessionKind::Call] {
                 assert!(registry(kind).contains(&name), "{name} missing from {kind:?}");
             }
@@ -644,11 +644,11 @@ mod tests {
                 assert!(!registry(kind).contains(&name), "{name} reached {kind:?}");
             }
         }
-        assert!(registry(SessionKind::Trigger).contains(&"goal_find"));
+        assert!(registry(SessionKind::Trigger).contains(&"find"));
         assert!(!registry(SessionKind::Trigger).contains(&"goal_save"), "a wake-up reads goals only");
         let (conn, tmp) = env("UTC");
         let scoped = ToolCtx { task_scope: Some(1), ..ctx(&tmp) };
-        let e = dispatch(&conn, &scoped, SessionKind::Talk, "goal_find", "{}").unwrap_err();
+        let e = dispatch(&conn, &scoped, SessionKind::Talk, "open", r#"{"ref":"goal:1"}"#).unwrap_err();
         assert_eq!(e.kind, "rejected", "a scoped session surveys nothing");
         let e = call(&conn, &tmp, SessionKind::Trigger, "goal_save", r#"{"goals":[{"title":"x"}]}"#).unwrap_err();
         assert_eq!(e.kind, "forbidden");

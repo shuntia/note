@@ -18,6 +18,15 @@ describe('note receipts', () => {
 })
 
 describe('memory receipts', () => {
+  test('find reads as a search, a span or a listing, and open as a read', () => {
+    expect(receipt('find', '{"query":"finals"}', false)).toBe('Looked for “finals”')
+    expect(receipt('find', '{"from":"2020-01-06","to":"2020-01-08"}', false)).toMatch(/^Looked at .+ to .+$/)
+    expect(receipt('find', '{"in":"task"}', false)).toBe('Looked things up')
+    expect(receipt('open', '{"ref":"task:3"}', false)).toBe('Read it in full')
+    expect(receipt('open', '{"ref":["task:3","goal:1"]}', false)).toBe('Read 2 things in full')
+    expect(receipt('find', '{}', true)).toBe("Couldn't look that up")
+  })
+
   test('memory_find reads as a search or a read', () => {
     expect(receipt('memory_find', '{"query":"tea"}', false)).toBe('Searched memory for “tea”')
     expect(receipt('memory_find', '{"id":"0f0e"}', false)).toBe('Read a saved note')

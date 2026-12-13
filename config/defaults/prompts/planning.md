@@ -12,7 +12,7 @@ template.
    this user's sessions really run against plan).
 3. Lay no wake-ups; the day's first wake-up lays them. Only something that
    cannot wait for the morning is worth `call_user`; the user is likely asleep.
-4. Check open goals (goal_find) against their dates. If the remaining tasks no
+4. Check open goals (find in goal) against their dates. If the remaining tasks no
    longer fit, put the near ones early in the order; a goal short of tasks gets
    them now with goal_save — one per milestone, each due on a date spread back
    from the goal's, its parts as children with sizes in minutes. Anything the

@@ -113,6 +113,31 @@ const TABLE: Record<string, Receipt> = {
     failed: 'receipt.memoryWrite.failed',
   },
 
+  find: {
+    doing: (a) => {
+      const q = str(a, 'query')
+      if (q) return t('receipt.find.doingFor', { query: clip(q) })
+      return t('receipt.find.doingList')
+    },
+    done: (a) => {
+      const q = str(a, 'query')
+      if (q) return t('receipt.find.doneFor', { query: clip(q) })
+      const from = str(a, 'on') || str(a, 'from')
+      const to = str(a, 'to')
+      if (from && to && to !== from) return t('receipt.find.doneSpan', { from: dayWord(from), to: dayWord(to) })
+      if (from || to) return t('receipt.planList.done', { day: dayWord(from || to) })
+      return t('receipt.find.doneList')
+    },
+    failed: 'receipt.find.failed',
+  },
+  open: {
+    doing: 'receipt.open.doing',
+    done: (a) => {
+      const count = Array.isArray(a.ref) ? a.ref.length : 1
+      return count === 1 ? t('receipt.open.done') : t('receipt.open.doneMany', { count })
+    },
+    failed: 'receipt.open.failed',
+  },
   memory_find: {
     doing: (a) => say(a.id === undefined ? TABLE.memory_query.doing : TABLE.memory_read.doing, a),
     done: (a) => say(a.id === undefined ? TABLE.memory_query.done : TABLE.memory_read.done, a),

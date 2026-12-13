@@ -72,8 +72,8 @@ Streamable HTTP with JSON replies, in the 2026-07-28 revision and the
 2025-11-25 one (`server/src/mcp.rs`). Only a bearer token gets in: a cookie
 alone is `401` with `WWW-Authenticate: Bearer`. A request with an `Origin`
 must come from Note's own origin (`403`). Bodies are capped at 68 KiB, and a
-`memory_find` query at 1 KiB. The tools are `SessionKind::Mcp`'s: tasks, goals,
-calendar, day, memory, `context_read` and `batch`; nothing that reaches the
+`find` query at 1 KiB. The tools are `SessionKind::Mcp`'s: `find` and `open`,
+the task, goal, calendar, day and memory writes, `context_read` and `batch`; nothing that reaches the
 user, Note's own notes or its prompt, and `memory_save` cannot settle a working
 note. An internal failure reaches the client as `internal error`; the detail
 is logged as `mcp_error`.

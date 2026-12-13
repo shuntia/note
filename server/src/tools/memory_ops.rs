@@ -852,6 +852,10 @@ mod tests {
         run(conn, tmp, SessionKind::Talk, name, args)
     }
 
+    fn read(conn: &Connection, tmp: &tempfile::TempDir, name: &str, args: impl std::fmt::Display) -> Value {
+        crate::tools::testkit::try_read(conn, &ctx(tmp), name, &args.to_string()).unwrap()
+    }
+
     fn id(out: &Value, i: usize) -> String {
         out["saved"][i]["id"].as_str().unwrap_or_else(|| panic!("nothing saved at {i}: {out}")).to_string()
     }
@@ -866,8 +870,8 @@ mod tests {
         let out = talk(&conn, &tmp, "memory_save", json!({"items": [{"title": "tea preference", "body": "green, no sugar"}]}));
         assert_eq!((out["saved"][0]["op"].as_str(), out["saved"][0]["kind"].as_str()), (Some("created"), Some("semantic")));
         let tea = id(&out, 0);
-        assert_eq!(talk(&conn, &tmp, "memory_find", json!({"query": "tea"}))["items"][0]["id"], tea.as_str());
-        assert_eq!(talk(&conn, &tmp, "memory_find", json!({"id": tea}))["item"]["body"], "green, no sugar");
+        assert_eq!(read(&conn, &tmp, "memory_find", json!({"query": "tea"}))["items"][0]["id"], tea.as_str());
+        assert_eq!(read(&conn, &tmp, "memory_find", json!({"id": tea}))["item"]["body"], "green, no sugar");
         let out = talk(&conn, &tmp, "memory_save", json!({"items": [{"id": tea, "body": "green, a little honey"}]}));
         assert_eq!(out["saved"][0]["op"], "updated");
         assert_eq!(crate::memory::read(tmp.path(), USER, &tea).unwrap().unwrap().summary, "tea preference");
@@ -877,10 +881,10 @@ mod tests {
         assert!(crate::memory::read(tmp.path(), USER, &tea).unwrap().unwrap().archived);
         let out = talk(&conn, &tmp, "memory_save", json!({"items": [{"id": tea, "title": "x"}]}));
         assert!(out["refused"][0]["why"].as_str().unwrap().contains("archived"), "{out}");
-        let out = talk(&conn, &tmp, "memory_find", json!({"query": "nothing like it"}));
+        let out = read(&conn, &tmp, "memory_find", json!({"query": "nothing like it"}));
         assert_eq!(out["total"], 0);
         assert!(out["warnings"].is_array());
-        assert_eq!(talk(&conn, &tmp, "memory_find", json!({}))["items"][0]["id"], coffee.as_str());
+        assert_eq!(read(&conn, &tmp, "memory_find", json!({}))["items"][0]["id"], coffee.as_str());
     }
 
     #[test]
@@ -932,9 +936,9 @@ mod tests {
         assert_eq!(out["saved"][0]["op"], "kept");
         talk(&conn, &tmp, "note_save", json!({"items": [{"id": note, "title": "call the bank", "until": ""}]}));
         assert_eq!((notes(&conn, &tmp)[0].title.as_str(), notes(&conn, &tmp)[0].until.clone()), ("call the bank", None));
-        let found = talk(&conn, &tmp, "memory_find", json!({"kind": "note"}));
+        let found = read(&conn, &tmp, "memory_find", json!({"kind": "note"}));
         assert!(found["warnings"][0].as_str().unwrap().contains("in your context"), "{found}");
-        assert_eq!(talk(&conn, &tmp, "memory_find", json!({"query": "bank"}))["total"], 0, "notes stay out of a plain search");
+        assert_eq!(read(&conn, &tmp, "memory_find", json!({"query": "bank"}))["total"], 0, "notes stay out of a plain search");
         let refused = talk(&conn, &tmp, "memory_remove", json!({"ids": [note]}));
         assert!(refused["refused"][0]["why"].as_str().unwrap().contains("note_remove"), "{refused}");
         let out = talk(&conn, &tmp, "note_remove", json!({"ids": [note]}));
@@ -1017,7 +1021,7 @@ mod tests {
         let tea = id(&talk(&conn, &tmp, "memory_save", json!({"items": [{"kind": "semantic", "title": "likes tea", "body": "green"}]})), 0);
         let out = talk(&conn, &tmp, "memory_save", json!({"items": [{"title": "likes coffee", "body": "black", "supersedes": tea}]}));
         assert_eq!(out["saved"][0]["supersedes"], tea.as_str());
-        assert_eq!(talk(&conn, &tmp, "memory_find", json!({"query": "coffee"}))["items"][0]["title"], "likes coffee");
+        assert_eq!(read(&conn, &tmp, "memory_find", json!({"query": "coffee"}))["items"][0]["title"], "likes coffee");
         let note = id(&talk(&conn, &tmp, "note_save", json!({"title": "flight home", "until": "2026-10-07T17:00", "tz": "America/New_York"})), 0);
         assert_eq!(notes(&conn, &tmp)[0].until.as_deref(), Some("2026-10-08T06:00:00+09:00"));
         assert_eq!(talk(&conn, &tmp, "note_save", json!({"id": note}))["saved"][0]["op"], "kept");

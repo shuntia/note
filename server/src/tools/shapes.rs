@@ -50,14 +50,27 @@ pub fn find() -> Value {
     json!({
         "type": "object",
         "properties": {
-            "query": { "type": "string" },
+            "query": { "type": "string", "description": "Words to search for; leave out to list a span or a source." },
+            "from": { "type": "string", "description": DAY },
+            "to": { "type": "string", "description": "Last day, inclusive; up to 14 days." },
+            "on": { "type": "string", "description": "One day: from and to at once." },
             "in": {
                 "type": ["string", "array"],
                 "items": { "type": "string", "enum": ["task", "goal", "calendar", "day", "memory", "chat"] }
             },
+            "state": { "type": "string", "description": "Listing tasks or goals: open (default), done, dropped or any." },
             "limit": { "type": "integer", "description": "1-20; default 8." }
+        }
+    })
+}
+
+pub fn open() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "ref": { "type": ["string", "array"], "items": { "type": "string" }, "description": "Up to 10." }
         },
-        "required": ["query"]
+        "required": ["ref"]
     })
 }
 
@@ -204,7 +217,7 @@ pub fn day_save() -> Value {
                 "items": {
                     "type": "object",
                     "properties": {
-                        "id": { "type": "string", "description": "As day_find lists it (t412, e88)." },
+                        "id": { "type": "string", "description": "As find lists a day (t412, e88)." },
                         "task": { "type": id_or_title() },
                         "at": { "type": "string", "description": "HH:MM or 9am; \"\" untimes a task." },
                         "minutes": { "type": "integer", "description": "A block's length; default the task's size." },
@@ -302,18 +315,6 @@ pub fn task_brief() -> Value {
             }
         },
         "required": ["task_id", "homework"]
-    })
-}
-
-pub fn memory_find() -> Value {
-    json!({
-        "type": "object",
-        "properties": {
-            "query": { "type": "string" },
-            "id": { "type": ["string", "array"], "items": { "type": "string" }, "description": "A list works too." },
-            "kind": { "type": "string", "enum": ["semantic", "episodic", "procedural"] },
-            "limit": { "type": "integer", "description": "1-50; default 8." }
-        }
     })
 }
 

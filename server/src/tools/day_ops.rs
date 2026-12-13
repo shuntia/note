@@ -1348,7 +1348,7 @@ impl<'a> Day<'a> {
         let resolved_event = match target {
             Some((_, Some(ItemId::Event(n)))) => {
                 let Some(e) = as_event(self, n)? else {
-                    self.env.refused(r, format!("no event e{n} of this user's; day_find lists the day's ids"));
+                    self.env.refused(r, format!("no event e{n} of this user's; find on that date lists the day's ids"));
                     return Ok(());
                 };
                 Some(e)
@@ -1894,7 +1894,7 @@ fn take_off(day: &mut Day, r: &Ref, date: Date, named: &Value) -> Result<(), Too
         Some(ItemId::Either(num)) if on_day(num) => num,
         Some(ItemId::Either(num) | ItemId::Event(num)) => {
             let Some(ev) = event(day.conn, day.ctx.user_id, num)? else {
-                day.env.refused(r, format!("nothing on {date} is {num}; day_find lists the day's ids"));
+                day.env.refused(r, format!("nothing on {date} is {num}; find on that date lists the day's ids"));
                 return Ok(());
             };
             match ev.task {
@@ -1915,7 +1915,7 @@ fn take_off(day: &mut Day, r: &Ref, date: Date, named: &Value) -> Result<(), Too
             };
             let titled: Vec<(i64, String)> = slots.iter().map(|s| (s.task_id, task_title(day.conn, s.task_id))).collect();
             let Ok(found) = loose::by_title(&title, &titled, "item") else {
-                day.env.refused(r, format!("no task item of {date} is titled {title:?}; day_find lists the day"));
+                day.env.refused(r, format!("no task item of {date} is titled {title:?}; find on that date lists the day"));
                 return Ok(());
             };
             day.env.adjusted(Some(r), "id", format!("t{found}").into(), format!("{title:?} is t{found}"));
@@ -2011,6 +2011,10 @@ mod tests {
 
     fn talk(conn: &Connection, tmp: &tempfile::TempDir, name: &str, args: impl std::fmt::Display) -> Value {
         call(conn, tmp, SessionKind::Talk, name, args)
+    }
+
+    fn read(conn: &Connection, tmp: &tempfile::TempDir, name: &str, args: impl std::fmt::Display) -> Value {
+        crate::tools::testkit::try_read(conn, &ctx(tmp), name, &args.to_string()).unwrap()
     }
 
     fn today() -> jiff::civil::Date {
@@ -2141,7 +2145,7 @@ mod tests {
         assert_eq!(wakes.len(), 2, "{found}");
         assert_eq!((wakes[0]["id"].as_str(), wakes[0]["ring"].clone()), (Some(id.as_str()), json!(true)));
         assert_eq!(wakes[0]["note"], "ask about the essay, sharper");
-        let day = talk(&conn, &tmp, "day_find", json!({}));
+        let day = read(&conn, &tmp, "day_find", json!({}));
         assert_eq!(day["wakes_waiting"], 2, "{day}");
         assert!(day["items"].as_array().unwrap().iter().all(|i| i["kind"] != "wake"));
         let reply = talk(&conn, &tmp, "wake_save", json!({ "items": [{ "note": "did they answer?", "at": "+200min", "cancel_on": "reply" }] }));
@@ -2270,7 +2274,7 @@ mod tests {
         );
         talk(&conn, &tmp, "day_save", json!({ "items": [a, { "task": b, "at": "14:00" }, c, { "routine": "tea", "at": "16:00" }] }));
         talk(&conn, &tmp, "wake_save", json!({ "note": "how did the essay go?", "at": "16:30" }));
-        let day = talk(&conn, &tmp, "day_find", json!({}));
+        let day = read(&conn, &tmp, "day_find", json!({}));
         let kinds: Vec<String> = day["items"].as_array().unwrap().iter().map(|i| format!("{} {}", i["kind"].as_str().unwrap(), i["id"].as_str().unwrap_or(""))).collect();
         assert_eq!(kinds[..3], [format!("task t{a}"), format!("task t{b}"), format!("task t{c}")]);
         assert!(kinds[3].starts_with("routine e") && kinds[4].starts_with("event c"), "{kinds:?}");

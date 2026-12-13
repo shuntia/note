@@ -956,7 +956,7 @@ async fn a_turn_whose_thread_was_deleted_and_its_id_reused_leaves_the_new_owner_
 }
 
 fn find_call() -> ToolCall {
-    ToolCall { id: "c".into(), name: "memory_find".into(), args: r#"{"query":"x"}"#.into() }
+    ToolCall { id: "c".into(), name: "find".into(), args: r#"{"query":"x"}"#.into() }
 }
 
 /// Its first round asks for a tool call, its second streams "Half " and then nothing until
@@ -1080,7 +1080,7 @@ fn thread_rows(state: &note_server::AppState, id: i64) -> Vec<(String, String)> 
         .unwrap()
 }
 
-/// Each Talk trace's outcome, the tool calls it counted, and whether its detail names `memory_find`.
+/// Each Talk trace's outcome, the tool calls it counted, and whether its detail names `find`.
 fn talk_traces(state: &note_server::AppState) -> Vec<(String, i64, bool)> {
     state
         .db
@@ -1088,7 +1088,7 @@ fn talk_traces(state: &note_server::AppState) -> Vec<(String, i64, bool)> {
         .unwrap()
         .prepare("SELECT outcome, tool_calls, detail FROM agent_traces WHERE kind = 'Talk' ORDER BY id")
         .unwrap()
-        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get::<_, String>(2)?.contains("memory_find"))))
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get::<_, String>(2)?.contains("find"))))
         .unwrap()
         .collect::<Result<_, _>>()
         .unwrap()
@@ -1121,7 +1121,7 @@ async fn a_stopped_stream_keeps_what_it_did_and_said_and_the_next_turn_proceeds(
     let (status, v) = sending.await.unwrap();
     assert_eq!(status, StatusCode::OK);
     assert_eq!(v["reply"], "Half\n\n(Stopped)");
-    assert_eq!(v["steps"][0]["name"], "memory_find");
+    assert_eq!(v["steps"][0]["name"], "find");
     assert_eq!(stop_status(&app, &cookie, serde_json::json!({"conversation_id": id})).await, StatusCode::NO_CONTENT);
 
     let (status, v) = post_talk(&app, &cookie, serde_json::json!({"message": "again", "conversation_id": id})).await;
@@ -1131,7 +1131,7 @@ async fn a_stopped_stream_keeps_what_it_did_and_said_and_the_next_turn_proceeds(
         thread_rows(&state, id),
         [
             row("user", "go"),
-            row("tool", "memory_find"),
+            row("tool", "find"),
             row("assistant", "Half\n\n(Stopped)"),
             row("user", "again"),
             row("assistant", "Fine."),
@@ -1191,7 +1191,7 @@ async fn each_step_is_in_the_thread_while_the_turn_still_runs_and_only_once() {
         tokio::spawn(async move { post_talk(&app, &cookie, serde_json::json!({"message": "look"})).await })
     };
     let id = live_conversation(&app, &cookie, Some("tool_result")).await;
-    assert_eq!(thread_rows(&state, id), [row("user", "look"), row("tool", "memory_find")]);
+    assert_eq!(thread_rows(&state, id), [row("user", "look"), row("tool", "find")]);
 
     open.send(()).unwrap();
     let (status, v) = sending.await.unwrap();
@@ -1199,7 +1199,7 @@ async fn each_step_is_in_the_thread_while_the_turn_still_runs_and_only_once() {
     assert_eq!(v["steps"].as_array().unwrap().len(), 2);
     assert_eq!(
         thread_rows(&state, id),
-        [row("user", "look"), row("tool", "memory_find"), row("tool", "memory_find"), row("assistant", "Fine.")]
+        [row("user", "look"), row("tool", "find"), row("tool", "find"), row("assistant", "Fine.")]
     );
 }
 
@@ -1256,7 +1256,7 @@ async fn a_turn_stuck_past_the_grace_is_let_go_with_what_it_did_and_frees_its_us
         thread_rows(&state, id),
         [
             row("user", "loop"),
-            row("tool", "memory_find"),
+            row("tool", "find"),
             row("assistant", "(Stopped)"),
             row("user", "again"),
             row("assistant", "Fine."),

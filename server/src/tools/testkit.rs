@@ -52,6 +52,22 @@ pub fn talk(conn: &Connection, tmp: &tempfile::TempDir, name: &str, args: impl s
     call(conn, tmp, SessionKind::Talk, name, &args.to_string()).unwrap()
 }
 
+/// One of the per-kind reads `find` and `open` run on, called as its own tool.
+pub fn read(conn: &Connection, tmp: &tempfile::TempDir, name: &str, args: impl std::fmt::Display) -> Value {
+    try_read(conn, &ctx(tmp), name, &args.to_string()).unwrap()
+}
+
+pub fn try_read(conn: &Connection, ctx: &ToolCtx, name: &str, raw: &str) -> Result<Value, ToolError> {
+    match name {
+        "task_find" => super::task_query::find(conn, ctx, raw),
+        "goal_find" => super::goal_ops::find(conn, ctx, raw),
+        "calendar_find" => super::calendar_ops::find(conn, ctx, raw),
+        "day_find" => super::day_ops::find(conn, ctx, SessionKind::Talk, raw),
+        "memory_find" => super::memory_ops::find(conn, ctx, raw),
+        other => panic!("{other} is not a per-kind read"),
+    }
+}
+
 /// The id of the item saved at `r`.
 pub fn saved(out: &Value, r: &str) -> i64 {
     out["saved"]

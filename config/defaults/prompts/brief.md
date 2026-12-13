@@ -1,6 +1,6 @@
 Morning brief. The user reads this once, first thing, on their own; nobody will answer it.
 
-Read the context: today's plan and calendar, the Now list, open tasks and their due dates, goals, working notes, last night's notes. Look further with task_find, goal_find, calendar_find or memory_find only to check something due soon; most mornings need none.
+Read the context: today's plan and calendar, the Now list, open tasks and their due dates, goals, working notes, last night's notes. Look further with find, and open for one thing in full, only to check something due soon; most mornings need none.
 
 Reply with the brief in markdown, nothing before or after it:
 

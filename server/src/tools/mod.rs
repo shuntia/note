@@ -358,8 +358,8 @@ pub(crate) fn same_title(a: &str, b: &str) -> bool {
     !a.is_empty() && a == b
 }
 
-/// One search over everything, offered before each domain's own finds.
-const FIND: &[&str] = &["find"];
+/// Every read: one search and listing over everything, and its refs read whole.
+const FIND: &[&str] = &["find", "open"];
 const TASK_READ: &[&str] = &["task_find"];
 const TASK_WRITE: &[&str] = &["task_save"];
 /// A permanent delete, kept from wake-ups, which drop a task through its state instead.
@@ -368,7 +368,6 @@ const GOALS_READ: &[&str] = &["goal_find"];
 const GOALS_WRITE: &[&str] = &["goal_save", "goal_remove"];
 const CALENDAR_READ: &[&str] = &["calendar_find"];
 const CALENDAR_WRITE: &[&str] = &["calendar_save", "calendar_remove"];
-const MEMORY_READ: &[&str] = &["memory_find"];
 const MEMORY_WRITE: &[&str] = &["memory_save"];
 const MEMORY_REMOVE: &[&str] = &["memory_remove"];
 /// The context a session starts from, for an outside agent that has no prompt of Note's.
@@ -397,6 +396,9 @@ const REVIEW_WRITE: &[&str] = &["review_write"];
 const WORK_END: &[&str] = &["work_end"];
 const SPEAK: &[&str] = &["say", "stay_quiet"];
 const SHARE_NOTE: &[&str] = &["share_note"];
+/// The per-kind reads a share link keeps, each held to its link's scope and
+/// horizon; Note's own sessions read through find and open.
+const SHARE_READS: &[&str] = &["task_find", "goal_find", "calendar_find", "day_find"];
 /// A call's own job control, run by the call rather than dispatched.
 const CALL_ONLY: &[&str] = &["cancel_job", "hang_up"];
 
@@ -416,7 +418,6 @@ const DOMAINS: &[&[&str]] = &[
     DAY_WRITE,
     WAKE_READ,
     WAKE_WRITE,
-    MEMORY_READ,
     MEMORY_WRITE,
     MEMORY_REMOVE,
     CONTEXT_READ,
@@ -464,18 +465,13 @@ macro_rules! registry_of {
 
 const TALK: &[&str] = registry_of![
     FIND,
-    TASK_READ,
     TASK_WRITE,
     TASK_REMOVE,
-    GOALS_READ,
     GOALS_WRITE,
-    CALENDAR_READ,
     CALENDAR_WRITE,
-    DAY_READ,
     DAY_WRITE,
     WAKE_READ,
     WAKE_WRITE,
-    MEMORY_READ,
     MEMORY_WRITE,
     MEMORY_REMOVE,
     NOTE_WRITE,
@@ -487,18 +483,13 @@ const TALK: &[&str] = registry_of![
 ];
 const NIGHTLY: &[&str] = registry_of![
     FIND,
-    TASK_READ,
     TASK_WRITE,
     TASK_REMOVE,
-    GOALS_READ,
     GOALS_WRITE,
-    CALENDAR_READ,
     CALENDAR_WRITE,
-    DAY_READ,
     DAY_WRITE,
     WAKE_READ,
     WAKE_WRITE,
-    MEMORY_READ,
     MEMORY_WRITE,
     MEMORY_REMOVE,
     NOTE_WRITE,
@@ -510,15 +501,10 @@ const NIGHTLY: &[&str] = registry_of![
 ];
 const TRIGGER: &[&str] = registry_of![
     FIND,
-    TASK_READ,
     TASK_WRITE,
-    GOALS_READ,
-    CALENDAR_READ,
-    DAY_READ,
     DAY_WRITE,
     WAKE_READ,
     WAKE_WRITE,
-    MEMORY_READ,
     MEMORY_WRITE,
     MEMORY_REMOVE,
     NOTE_WRITE,
@@ -539,25 +525,20 @@ pub fn reads(name: &str) -> bool {
     known(name).and_then(|(n, _)| find(n)).is_some_and(|(_, t)| t.reads)
 }
 const IMPORT: &[&str] = registry_of![BRIEF];
-const INBOX: &[&str] = registry_of![MEMORY_READ, DECIDE];
+const INBOX: &[&str] = registry_of![FIND, DECIDE];
 const SUMMARIZE: &[&str] = registry_of![SUMMARY];
 const REVIEW: &[&str] = registry_of![MEMORY_WRITE, REVIEW_WRITE];
-const MORNING: &[&str] = registry_of![FIND, TASK_READ, GOALS_READ, CALENDAR_READ, MEMORY_READ];
+const MORNING: &[&str] = registry_of![FIND];
 const SHARE: &[&str] = registry_of![TASK_READ, GOALS_READ, CALENDAR_READ, DAY_READ, SHARE_NOTE];
 const CALL: &[&str] = registry_of![
     FIND,
-    TASK_READ,
     TASK_WRITE,
     TASK_REMOVE,
-    GOALS_READ,
     GOALS_WRITE,
-    CALENDAR_READ,
     CALENDAR_WRITE,
-    DAY_READ,
     DAY_WRITE,
     WAKE_READ,
     WAKE_WRITE,
-    MEMORY_READ,
     MEMORY_WRITE,
     MEMORY_REMOVE,
     NOTE_WRITE,
@@ -567,16 +548,11 @@ const CALL: &[&str] = registry_of![
 ];
 const MCP: &[&str] = registry_of![
     FIND,
-    TASK_READ,
     TASK_WRITE,
     TASK_REMOVE,
-    GOALS_READ,
     GOALS_WRITE,
-    CALENDAR_READ,
     CALENDAR_WRITE,
-    DAY_READ,
     DAY_WRITE,
-    MEMORY_READ,
     MEMORY_WRITE,
     MEMORY_REMOVE,
     CONTEXT_READ,
@@ -779,10 +755,13 @@ fn lean(v: &mut serde_json::Value, defs: &serde_json::Value) {
 }
 
 const TOOLS: &[ToolSpec] = tools![
-    "find": shapes::find => run!(raw find_ops::find), embed = Embed::Query, reads = true;
-        "Search everything by words: tasks, goals, calendar (classes, exams, any date), plans, \
-         memories, past chats. Use it first when unsure where something is, and before saying it is \
-         not there.",
+    "find": shapes::find => run!(kind raw find_ops::find), embed = Embed::Query, reads = true;
+        "Every lookup. query searches tasks, goals, calendar (classes, exams), plans, memories and past \
+         chats by words; from/to (or on) lists a span: each day's plan and calendar, and tasks due; in \
+         lists one source. Each hit has a ref for open. Search before saying something is not there.",
+    "open": shapes::open => run!(kind raw find_ops::open), reads = true;
+        "Read refs from find in full: task:12 (with its subtree), goal:3, calendar:45, day:2026-12-17, \
+         memory:<id>, chat:8.",
     "task_find": shapes::task_find => run!(raw task_query::find), share = Some(|s| s.tasks), reads = true;
         "Find tasks. id reads them whole with their subtree; query or a due filter lists matches at any \
          depth with paths; neither lists top-level tasks with leaf counts, next part due and children.",
@@ -834,9 +813,6 @@ const TOOLS: &[ToolSpec] = tools![
          \"remembered\" writes 1 to 10 durable facts, \"task\" leaves it to the importer to \
          make a task, \"nothing\" records that it held nothing durable. Facts already written \
          for this source are archived and replaced.",
-    "memory_find": shapes::memory_find => run!(raw memory_ops::find), embed = Embed::Query, reads = true;
-        "Facts about the user, their people and past; not dates, classes or tasks (use find). query \
-         ranks; id reads in full; neither lists the newest.",
     "memory_save": shapes::memory_save => run!(kind raw memory_ops::save), writes = true, embed = Embed::Items;
         "Write long-term memories; with id only the fields given change.",
     "memory_remove": shapes::memory_remove => run!(raw memory_ops::remove), writes = true;
@@ -942,9 +918,9 @@ pub(crate) fn distance(a: &str, b: &str) -> usize {
 
 /// Names retired with the tools they belonged to, and what does their work now.
 pub(crate) const RETIRED: &[(&str, &str)] = &[
-    ("task_list", "task_find"),
-    ("task_search", "task_find"),
-    ("task_read", "task_find"),
+    ("task_list", "find"),
+    ("task_search", "find"),
+    ("task_read", "find"),
     ("task_create", "task_save"),
     ("task_update", "task_save"),
     ("task_split", "task_save"),
@@ -952,12 +928,12 @@ pub(crate) const RETIRED: &[(&str, &str)] = &[
     ("task_delete", "task_remove"),
     ("goal_create", "goal_save"),
     ("goal_update", "goal_save"),
-    ("goal_list", "goal_find"),
-    ("calendar_list", "calendar_find"),
+    ("goal_list", "find"),
+    ("calendar_list", "find"),
     ("calendar_add", "calendar_save"),
     ("calendar_update", "calendar_save"),
     ("calendar_skip", "calendar_save"),
-    ("plan_list", "day_find"),
+    ("plan_list", "find"),
     ("plan_tasks", "day_save"),
     ("plan_carry", "day_save"),
     ("order_set", "day_save"),
@@ -968,12 +944,13 @@ pub(crate) const RETIRED: &[(&str, &str)] = &[
     ("schedule_insert", "day_save"),
     ("trigger_set", "wake_save"),
     ("trigger_budget", "wake_save"),
-    ("memory_query", "memory_find"),
-    ("memory_read", "memory_find"),
+    ("memory_query", "find"),
+    ("memory_read", "open"),
     ("memory_write", "memory_save"),
     ("note_write", "note_save"),
     ("note_settle", "memory_save"),
-    ("note_find", "memory_find"),
+    ("note_find", "find"),
+    ("memory_find", "find"),
 ];
 
 /// Verbs a model puts in a tool name, and the suffix of the tool that does it.
@@ -1135,6 +1112,11 @@ fn admit(ctx: &ToolCtx, kind: SessionKind, name: &str, raw_args: &str) -> Result
         )));
     }
     if !registry(kind).contains(&name) {
+        if kind != SessionKind::Share && SHARE_READS.contains(&name) {
+            return Err(ToolError::forbidden(format!(
+                "{name} is retired: find searches and lists (query, from/to, in), open reads a ref it gave"
+            )));
+        }
         return Err(if NIGHTLY.contains(&name) || SHARE.contains(&name) {
             ToolError::forbidden(format!("tool {name} is not available in this session type"))
         } else {
@@ -1201,7 +1183,7 @@ mod tests {
             assert_eq!(node[field]["type"], serde_json::json!(["integer", "string"]), "{field}");
         }
         assert_eq!(node["children"]["items"]["type"], serde_json::json!(["object", "string"]));
-        assert_eq!(input("task_find")["properties"]["id"]["type"], serde_json::json!(["integer", "string", "array"]));
+        assert_eq!(input("open")["properties"]["ref"]["type"], serde_json::json!(["string", "array"]));
         assert_eq!(input("task_remove")["properties"]["ids"]["items"]["type"], serde_json::json!(["integer", "string"]));
     }
 
@@ -1264,7 +1246,7 @@ mod tests {
         use crate::providers::mock::MockEmbeddings;
         let emb = MockEmbeddings;
 
-        let v = prepare(Some(&emb), "memory_find", r#"{"query":"abba"}"#);
+        let v = prepare(Some(&emb), "find", r#"{"query":"abba"}"#);
         assert!(v.query.is_some());
         assert!(v.facts.is_empty() && v.error.is_none());
 
@@ -1275,14 +1257,14 @@ mod tests {
         // non-memory tools and malformed args cost nothing
         let v = prepare(Some(&emb), "task_save", r#"{"tasks":[{"title":"x"}]}"#);
         assert!(v.facts.is_empty() && v.query.is_none() && v.error.is_none());
-        let v = prepare(Some(&emb), "memory_find", "not json");
+        let v = prepare(Some(&emb), "find", "not json");
         assert!(v.query.is_none() && v.error.is_none());
 
         // no provider → all None
-        let v = prepare(None, "memory_find", r#"{"query":"abba"}"#);
+        let v = prepare(None, "find", r#"{"query":"abba"}"#);
         assert!(v.query.is_none());
 
-        let v = prepare(Some(&FailingEmb), "memory_find", r#"{"query":"abba"}"#);
+        let v = prepare(Some(&FailingEmb), "find", r#"{"query":"abba"}"#);
         assert!(v.query.is_none());
         assert!(v.error.as_deref().unwrap_or("").contains("endpoint down"));
     }
@@ -1745,17 +1727,17 @@ mod tests {
     #[test]
     fn memory_is_read_where_the_user_a_wake_up_or_a_call_can_reach_it_and_written_by_a_review() {
         for kind in [SessionKind::Talk, SessionKind::Nightly, SessionKind::Trigger, SessionKind::Call] {
-            for name in ["memory_find", "memory_save", "memory_remove"] {
+            for name in ["find", "open", "memory_save", "memory_remove"] {
                 assert!(registry(kind).contains(&name), "{name} missing from {kind:?}");
             }
         }
-        assert_eq!(registry(SessionKind::Inbox), ["memory_find", "inbox_decide"]);
+        assert_eq!(registry(SessionKind::Inbox), ["find", "open", "inbox_decide"]);
         assert_eq!(registry(SessionKind::Review), ["memory_save", "review_write"]);
         for kind in [SessionKind::Import, SessionKind::Summarize, SessionKind::Share] {
             assert!(!registry(kind).iter().any(|t| t.starts_with("memory_")), "{kind:?}");
         }
         for kind in KINDS {
-            for old in ["memory_query", "memory_read", "memory_write", "note_write", "note_settle"] {
+            for old in ["memory_find", "memory_query", "memory_read", "memory_write", "note_write", "note_settle"] {
                 assert!(!schemas(kind).iter().any(|s| s["name"] == old), "{kind:?} offers {old}");
             }
         }
@@ -1768,17 +1750,16 @@ mod tests {
     fn a_wake_up_tends_the_day_and_reads_but_never_writes_the_calendar() {
         let t = registry(SessionKind::Trigger);
         for name in [
-            "memory_find", "memory_save", "memory_remove", "task_find", "task_save", "day_find", "day_save", "day_remove",
-            "calendar_find", "goal_find", "web_search",
+            "find", "open", "memory_save", "memory_remove", "task_save", "day_save", "day_remove", "web_search",
         ] {
             assert!(t.contains(&name), "{name}");
         }
         for name in ["calendar_save", "calendar_remove", "goal_save", "task_remove"] {
             assert!(!t.contains(&name), "{name}");
         }
-        assert!(writes("task_save") && writes("day_save") && writes("day_remove") && reads("day_find"));
-        assert!(!writes("task_find") && !writes("say") && !writes("task_update") && !reads("plan_list"));
-        assert!(reads("task_find") && reads("task_find2"));
+        assert!(writes("task_save") && writes("day_save") && writes("day_remove") && reads("open"));
+        assert!(!writes("find") && !writes("say") && !writes("task_update") && !reads("plan_list"));
+        assert!(reads("find") && reads("find2"));
         let (conn, tmp) = env();
         for (name, args) in [
             ("task_remove", r#"{"ids":[1]}"#),
@@ -1801,7 +1782,11 @@ mod tests {
         let e = dispatch(&conn, &ctx(&tmp), SessionKind::Talk, "task_update9", r#"{"task_id":1,"state":"done"}"#).unwrap_err();
         assert!(e.message.contains("task_update is retired; task_save does its work"), "{}", e.message);
         assert_eq!(crate::tasks::get(&conn, 1, 1).unwrap().unwrap().state, "open");
-        assert_eq!(known("task_find3").map(|k| k.0), Some("task_find"));
+        assert_eq!(known("find3").map(|k| k.0), Some("find"));
+        let e = dispatch(&conn, &ctx(&tmp), SessionKind::Talk, "task_find", r#"{"id":1}"#).unwrap_err();
+        assert!(e.message.contains("task_find is retired: find searches and lists"), "{}", e.message);
+        let e = dispatch(&conn, &ctx(&tmp), SessionKind::Talk, "memory_find", "{}").unwrap_err();
+        assert!(e.message.contains("memory_find is retired; find does its work"), "{}", e.message);
         assert_eq!(known("tsk_find"), None);
     }
 
@@ -1848,6 +1833,6 @@ mod tests {
     fn talks_schemas_stay_within_their_budget() {
         let bytes: usize = schemas(SessionKind::Talk).iter().map(|s| s.to_string().len()).sum();
         assert!(bytes <= TALK_SCHEMA_BUDGET, "Talk's schemas are {bytes} bytes");
-        assert_eq!(registry(SessionKind::Talk).len(), 26);
+        assert_eq!(registry(SessionKind::Talk).len(), 22);
     }
 }

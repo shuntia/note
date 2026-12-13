@@ -139,7 +139,7 @@ async fn malformed_messages_unknown_methods_and_batches_get_json_rpc_errors() {
     assert_eq!(r.body["error"]["code"], -32601, "the current era has no handshake");
     let r = current(&app, &token, "tools/call", json!({ "name": "wake_save", "arguments": {} })).await;
     assert_eq!(r.body["error"]["code"], -32602);
-    let r = current(&app, &token, "tools/call", json!({ "name": "task_find", "arguments": [1] })).await;
+    let r = current(&app, &token, "tools/call", json!({ "name": "find", "arguments": [1] })).await;
     assert_eq!(r.body["error"]["code"], -32602);
 }
 
@@ -150,22 +150,22 @@ async fn the_current_era_holds_its_headers_to_the_body() {
     let auth = bearer(&token);
     let meta = |version: &str| json!({ "io.modelcontextprotocol/protocolVersion": version, "io.modelcontextprotocol/clientCapabilities": {} });
     let call = |version: &str| {
-        json!({ "jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": { "name": "task_find", "arguments": {}, "_meta": meta(version) } })
+        json!({ "jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": { "name": "find", "arguments": { "in": "task" }, "_meta": meta(version) } })
             .to_string()
     };
-    let ok = [("authorization", auth.as_str()), ("mcp-protocol-version", CURRENT), ("mcp-method", "tools/call"), ("mcp-name", "task_find")];
+    let ok = [("authorization", auth.as_str()), ("mcp-protocol-version", CURRENT), ("mcp-method", "tools/call"), ("mcp-name", "find")];
     let r = send(&app, Method::POST, &ok, &call(CURRENT)).await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.body);
     assert_eq!(r.body["result"]["resultType"], "complete");
 
-    let encoded = [("authorization", auth.as_str()), ("mcp-protocol-version", CURRENT), ("mcp-method", "=?base64?dG9vbHMvY2FsbA==?="), ("mcp-name", "=?base64?dGFza19maW5k?=")];
+    let encoded = [("authorization", auth.as_str()), ("mcp-protocol-version", CURRENT), ("mcp-method", "=?base64?dG9vbHMvY2FsbA==?="), ("mcp-name", "=?base64?ZmluZA==?=")];
     let r = send(&app, Method::POST, &encoded, &call(CURRENT)).await;
     assert_eq!(r.status, StatusCode::OK, "the base64 form decodes: {}", r.body);
 
     let cases: [&[(&str, &str)]; 5] = [
-        &[("authorization", auth.as_str()), ("mcp-method", "tools/call"), ("mcp-name", "task_find")],
-        &[("authorization", auth.as_str()), ("mcp-protocol-version", LEGACY), ("mcp-method", "tools/call"), ("mcp-name", "task_find")],
-        &[("authorization", auth.as_str()), ("mcp-protocol-version", CURRENT), ("mcp-method", "tools/list"), ("mcp-name", "task_find")],
+        &[("authorization", auth.as_str()), ("mcp-method", "tools/call"), ("mcp-name", "find")],
+        &[("authorization", auth.as_str()), ("mcp-protocol-version", LEGACY), ("mcp-method", "tools/call"), ("mcp-name", "find")],
+        &[("authorization", auth.as_str()), ("mcp-protocol-version", CURRENT), ("mcp-method", "tools/list"), ("mcp-name", "find")],
         &[("authorization", auth.as_str()), ("mcp-protocol-version", CURRENT), ("mcp-method", "tools/call"), ("mcp-name", "task_save")],
         &[("authorization", auth.as_str()), ("mcp-protocol-version", CURRENT), ("mcp-method", "tools/call"), ("mcp-name", "=?base64?dGFza19zYXZl?=")],
     ];
@@ -178,7 +178,7 @@ async fn the_current_era_holds_its_headers_to_the_body() {
     let r = send(
         &app,
         Method::POST,
-        &[("authorization", auth.as_str()), ("mcp-protocol-version", "2099-01-01"), ("mcp-method", "tools/call"), ("mcp-name", "task_find")],
+        &[("authorization", auth.as_str()), ("mcp-protocol-version", "2099-01-01"), ("mcp-method", "tools/call"), ("mcp-name", "find")],
         &call("2099-01-01"),
     )
     .await;
@@ -254,7 +254,7 @@ async fn tools_list_follows_the_tokens_scope() {
         r.body["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap().to_string()).collect()
     };
     let r = current(&app, &read, "tools/list", json!({})).await;
-    assert_eq!(names(&r), ["find", "task_find", "goal_find", "calendar_find", "day_find", "memory_find", "context_read"]);
+    assert_eq!(names(&r), ["find", "open", "context_read"]);
     let r = current(&app, &write, "tools/list", json!({})).await;
     let all = names(&r);
     assert_eq!(all.first().map(String::as_str), Some("find"));
@@ -276,7 +276,7 @@ async fn a_task_saved_through_mcp_is_found_through_it() {
     let id = saved["structuredContent"]["saved"][0]["id"].as_i64().unwrap();
     let text: Value = serde_json::from_str(saved["content"][0]["text"].as_str().unwrap()).unwrap();
     assert_eq!(text, saved["structuredContent"]);
-    let found = tool(&app, &token, "task_find", json!({ "id": id })).await;
+    let found = tool(&app, &token, "open", json!({ "ref": format!("task:{id}") })).await;
     let found = found["structuredContent"].to_string();
     assert!(found.contains("Write the history essay") && found.contains("Outline") && found.contains("Draft"), "{found}");
     let context = tool(&app, &token, "context_read", json!({})).await;
@@ -355,8 +355,8 @@ async fn a_batch_refuses_tools_outside_mcp_and_long_queries_before_embedding_the
         { "tool": "inbox_decide", "args": { "outcome": "remembered", "reason": "r", "facts": [{ "summary": "s", "body": "b" }] } },
         { "tool": "wake_save", "args": {} },
         { "tool": "no_such_tool", "args": {} },
-        { "tool": "memory_find", "args": { "query": long } },
-        { "tool": "memory_find", "args": { "q": long } },
+        { "tool": "find", "args": { "query": long } },
+        { "tool": "find", "args": { "q": long } },
     ] })).await;
     let kinds: Vec<&str> = out["structuredContent"]["results"]
         .as_array()
@@ -365,10 +365,10 @@ async fn a_batch_refuses_tools_outside_mcp_and_long_queries_before_embedding_the
         .map(|r| r["error"]["kind"].as_str().unwrap())
         .collect();
     assert_eq!(kinds, ["forbidden", "forbidden", "unknown_tool", "invalid_args", "invalid_args"], "{out}");
-    let direct = tool(&app, &token, "memory_find", json!({ "query": long })).await;
+    let direct = tool(&app, &token, "find", json!({ "query": long })).await;
     assert_eq!(direct["isError"], true, "{direct}");
     assert_eq!(counting.0.load(std::sync::atomic::Ordering::SeqCst), 0);
-    tool(&app, &token, "memory_find", json!({ "query": "short" })).await;
+    tool(&app, &token, "find", json!({ "query": "short" })).await;
     assert_eq!(counting.0.load(std::sync::atomic::Ordering::SeqCst), 1);
 }
 
@@ -398,7 +398,7 @@ async fn a_read_token_is_refused_every_write_tool_inside_a_batch_too() {
     let err: Value = serde_json::from_str(out["content"][0]["text"].as_str().unwrap()).unwrap();
     assert_eq!(err["kind"], "forbidden");
     let out = tool(&app, &token, "batch", json!({ "calls": [
-        { "tool": "task_find", "args": {} },
+        { "tool": "find", "args": { "in": "task" } },
         { "tool": "task_save", "args": { "tasks": [{ "title": "x" }] } },
         { "tool": "memory_remove", "args": { "ids": [1] } },
     ] })).await;
@@ -415,14 +415,14 @@ async fn a_read_token_is_refused_every_write_tool_inside_a_batch_too() {
 async fn a_write_is_logged_and_counts_as_the_user_and_a_read_is_neither() {
     let (app, cookie, state, _cfg) = setup().await;
     let (id, token) = mint(&app, &cookie, "cli", "write").await;
-    tool(&app, &token, "task_find", json!({})).await;
+    tool(&app, &token, "find", json!({ "in": "task" })).await;
     tool(&app, &token, "context_read", json!({})).await;
-    tool(&app, &token, "batch", json!({ "calls": [{ "tool": "task_find", "args": {} }] })).await;
+    tool(&app, &token, "batch", json!({ "calls": [{ "tool": "find", "args": { "in": "task" } }] })).await;
     assert_eq!(mcp_rows(&state), Vec::<String>::new());
     assert_eq!(last_external(&state), None);
     tool(&app, &token, "task_save", json!({ "tasks": [{ "title": "Read chapter 3" }] })).await;
     tool(&app, &token, "batch", json!({ "calls": [
-        { "tool": "task_find", "args": {} },
+        { "tool": "find", "args": { "in": "task" } },
         { "tool": "goal_save", "args": { "goals": [{ "title": "Pass the exam" }] } },
     ] })).await;
     assert_eq!(

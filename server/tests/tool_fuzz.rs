@@ -79,11 +79,11 @@ fn top_level_names(dir: &std::path::Path) -> Vec<String> {
 fn arb_name() -> impl Strategy<Value = String> {
     prop_oneof![
         3 => prop_oneof![
-            Just("task_find".to_string()), Just("task_save".to_string()),
+            Just("find".to_string()), Just("task_save".to_string()),
             Just("task_remove".to_string()),
-            Just("memory_find".to_string()), Just("memory_save".to_string()),
+            Just("open".to_string()), Just("memory_save".to_string()),
             Just("memory_remove".to_string()), Just("context_edit".to_string()),
-            Just("day_find".to_string()), Just("day_save".to_string()), Just("wake_save".to_string()),
+            Just("task_find".to_string()), Just("day_save".to_string()), Just("wake_save".to_string()),
             Just("day_remove".to_string()),
             Just("calendar_save".to_string()), Just("goal_save".to_string()),
             Just("say".to_string()), Just("stay_quiet".to_string()),
@@ -149,9 +149,9 @@ fn arb_call() -> impl Strategy<Value = (String, String)> {
         1 => prop_oneof![
             good("task_save", r#"{"tasks":[{"title":"a real task"}]}"#),
             good("task_save", r#"{"tasks":[{"title":"a quiet task","notify":"none","children":["part one","part two"]}]}"#),
-            good("task_find", r#"{"query":"task"}"#),
+            good("find", r#"{"query":"task"}"#),
             good("memory_save", r#"{"items":[{"kind":"semantic","title":"s","body":"b"}]}"#),
-            good("memory_find", r#"{"query":"s"}"#),
+            good("open", r#"{"ref":"task:1"}"#),
             good("note_save", r#"{"title":"buy stamps"}"#),
             good("day_save", r#"{"date":"2026-08-31","items":[{"id":"e1","snooze_min":10}]}"#),
             good("day_remove", r#"{"date":"2026-08-31","ids":["e1"]}"#),

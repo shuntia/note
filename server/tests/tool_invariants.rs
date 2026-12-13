@@ -78,7 +78,7 @@ fn apply(conn: &rusqlite::Connection, ctx: &ToolCtx, op: &Op, mem_ids: &mut Vec<
             format!(r#"{{"items":[{{"id":"{}","title":"{s}","body":"{s}"}}]}}"#, pick(mem_ids, *i))),
         Op::MemSupersede(i, s) => ("memory_save",
             format!(r#"{{"items":[{{"supersedes":"{}","title":"{s}","body":"{s}"}}]}}"#, pick(mem_ids, *i))),
-        Op::MemQuery(q) => ("memory_find", format!(r#"{{"query":"{q}"}}"#)),
+        Op::MemQuery(q) => ("find", format!(r#"{{"query":"{q}","in":"memory"}}"#)),
         Op::Slide(e, m) => ("day_save", format!(r#"{{"date":"2026-08-31","items":[{{"id":"e{e}","at":"{}"}}]}}"#, shifted(*e, *m))),
         Op::Snooze(e, m) => ("day_save", format!(r#"{{"date":"2026-08-31","items":[{{"id":"e{e}","snooze_min":{m}}}]}}"#)),
         Op::Drop(e) => ("day_remove", format!(r#"{{"date":"2026-08-31","ids":["e{e}"]}}"#)),

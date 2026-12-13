@@ -365,9 +365,9 @@ mod tests {
 
     #[test]
     fn the_inbox_surface_is_two_tools_and_the_decision_ends_the_session() {
-        assert_eq!(crate::tools::registry(SessionKind::Inbox), ["memory_find", "inbox_decide"]);
+        assert_eq!(crate::tools::registry(SessionKind::Inbox), ["find", "open", "inbox_decide"]);
         assert!(crate::tools::is_terminal(SessionKind::Inbox, "inbox_decide"));
-        assert!(!crate::tools::is_terminal(SessionKind::Inbox, "memory_find"));
+        assert!(!crate::tools::is_terminal(SessionKind::Inbox, "find"));
         assert!(!crate::tools::is_terminal(SessionKind::Talk, "inbox_decide"));
 
         let (conn, tmp) = env();
