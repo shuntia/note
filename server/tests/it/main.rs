@@ -1,0 +1,52 @@
+//! Every integration test, built as one binary so note-server and its
+//! dependencies are linked once rather than once per file.
+
+mod common;
+
+mod about_api;
+mod actions_api;
+mod admin_api;
+mod auth;
+mod calendar_api;
+mod checkin_api;
+mod conversations_api;
+mod csrf_api;
+mod day_api;
+mod delivery_day;
+mod external_calendar_api;
+mod external_tasks_api;
+mod full_day;
+mod goals_api;
+mod health;
+mod idle_api;
+mod inbox_api;
+mod inbox_view_api;
+mod invites_api;
+mod llm_key_api;
+mod matrix_api;
+mod mcp_api;
+mod memory_api;
+mod mics_api;
+mod models_api;
+mod no_show_day;
+mod notify_api;
+mod order_api;
+mod password_api;
+mod plan_api;
+mod presence_api;
+mod push_api;
+mod security_api;
+mod sessions_api;
+mod settings_api;
+mod shares_api;
+mod talk_api;
+mod task_agent;
+mod tasks_api;
+mod tokens_api;
+mod tool_fuzz;
+mod tool_invariants;
+mod triggers_api;
+mod voice_link;
+mod web_call;
+mod web_static;
+mod ws_api;
