@@ -3,7 +3,7 @@ import { makeFade } from './fade'
 
 export type NowNoticeItem = { id: number; title: string; body: string; conversationId: number }
 
-const LIFETIME_MS = 30_000
+const LIFETIME_MS = 8_000
 
 // A message from Note, set under the Now arc: a tap opens its thread, and left alone it fades away.
 export function NowNotice({ notice, onOpen, onDismiss }: { notice: NowNoticeItem; onOpen: () => void; onDismiss: () => void }) {

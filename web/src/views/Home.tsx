@@ -1672,6 +1672,7 @@ export function Home({
     over,
     sessionHint,
     visible.map((ev) => ev.id).join(','),
+    notice?.id,
   ].join('|')
   const [layout, relayout] = useState(0)
   useEffect(() => {
@@ -1752,7 +1753,7 @@ export function Home({
         from(qa('.today-eyebrow'), { autoAlpha: 0, duration: 0.4, ease: 'none' }, 0.6)
         from(qa('.today-line'), { autoAlpha: 0, y: 28, duration: 0.45, ease: 'power2.out' }, 0.35)
       }
-      to(qa('.face-big .chev, .face-big .face-hint, .face-big .slot:not(.now), .face-big .face-controls'), { autoAlpha: 0, duration: 0.35 }, 0)
+      to(qa('.face-big .chev, .face-big .face-hint, .face-big .slot:not(.now), .face-big .face-controls, .face-big .now-notice-slot'), { autoAlpha: 0, duration: 0.35 }, 0)
       const surfaceEl = q('.face-big .circle-face')
       if (surfaceEl) timeline.set(surfaceEl, { pointerEvents: 'none' }, 0.02)
       tl.current = timeline

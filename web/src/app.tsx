@@ -21,6 +21,8 @@ import { desktop, noticesOn, ringable, systemNotice } from './desktop'
 import { takeMe } from './early'
 import { Jot } from './jot'
 import { useMedia } from './hooks'
+import { drafting, watchIdle } from './homeward'
+import { scrollToY } from './homeMotion'
 import { glide, lift, viewIn, viewOut } from './motion-gsap'
 import { reducedMotion } from './motion'
 import { NavIcon } from './navicon'
@@ -45,6 +47,8 @@ const Onboarding = chunk(() => import('./views/Onboarding').then((m) => m.Onboar
 const Settings = chunk(() => import('./views/Settings').then((m) => m.Settings))
 const Talk = chunk(() => import('./views/Talk').then((m) => m.Talk))
 const Tasks = chunk(() => import('./views/Tasks').then((m) => m.Tasks))
+const HOMEWARD_MS = 2 * 60_000
+
 const CallView = chunk(() => import('./call/CallView').then((m) => m.CallView))
 
 // `admin` is reached from Settings only, so it never joins NAV.
@@ -395,6 +399,16 @@ export function App() {
     window.addEventListener('focus', check)
     return () => window.removeEventListener('focus', check)
   }, [me, onChanged])
+
+  // Left alone, the app goes back to Now.
+  useEffect(() => {
+    if (!me || call) return
+    return watchIdle(document, HOMEWARD_MS, () => {
+      if (drafting(document.activeElement)) return
+      if (tabNow.current !== 'today') go('today')
+      else if (window.scrollY > 0) scrollToY(0)
+    })
+  }, [me, call, go])
 
   useEffect(() => {
     if (!me) return

@@ -889,14 +889,15 @@ fn find(name: &str) -> Option<(usize, &'static ToolSpec)> {
     TOOLS.iter().enumerate().find(|(_, t)| t.name == name)
 }
 
-/// The tool a name means: itself, or the one it differs from only by trailing
-/// digits or punctuation, with a warning saying so.
+/// The tool a name means: itself or itself behind a `functions.` prefix, or the
+/// one it differs from only by trailing digits or punctuation, with a warning saying so.
 pub fn known(name: &str) -> Option<(&'static str, Option<String>)> {
-    if let Some((_, t)) = find(name) {
+    let bare = name.trim();
+    let bare = bare.strip_prefix("functions.").unwrap_or(bare);
+    if let Some((_, t)) = find(bare) {
         return Some((t.name, None));
     }
-    let trimmed = name
-        .trim()
+    let trimmed = bare
         .trim_end_matches(|c: char| c.is_ascii_digit() || c.is_ascii_punctuation() || c.is_whitespace());
     find(trimmed).map(|(_, t)| (t.name, Some(format!("there is no tool {name:?}; this ran {}", t.name))))
 }
@@ -1788,6 +1789,10 @@ mod tests {
         let e = dispatch(&conn, &ctx(&tmp), SessionKind::Talk, "memory_find", "{}").unwrap_err();
         assert!(e.message.contains("memory_find is retired; find does its work"), "{}", e.message);
         assert_eq!(known("tsk_find"), None);
+        assert_eq!(known("functions.find"), Some(("find", None)));
+        assert_eq!(known("functions.task_save2").map(|k| k.0), Some("task_save"));
+        let out = dispatch(&conn, &ctx(&tmp), SessionKind::Talk, "functions.task_save", r#"{"tasks":[{"title":"prefixed","new":true}]}"#).unwrap();
+        assert_eq!(out["ok"], true, "{out}");
     }
 
     #[test]
