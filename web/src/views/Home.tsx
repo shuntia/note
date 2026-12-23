@@ -35,7 +35,6 @@ import { readPrefs } from '../prefs'
 import { dayLineEnd, workDate, workMinutes } from '../workday'
 import { eventLabel } from '../receipts'
 import {
-  effectiveStart,
   isPaused,
   markEnding,
   pausedAt,
@@ -1235,19 +1234,6 @@ export function Home({
   const startHint = !settling && hintShown('start')
 
   // Slot 0 is Work time, then the queue; the one landed on is the session itself.
-  // The session's whole clock, once it has run over more than one task.
-  const totalLine = (s: FocusSession) => {
-    if ((s.segments?.length ?? 0) < 2) return null
-    const [before, after] = t('session.inAll', { t: '\u0000' }).split('\u0000')
-    return (
-      <div className="gauge-sub total">
-        {before}
-        <NowCounter startedAt={effectiveStart(s)} durationSec={0} mode="elapsed" pausedAt={pausedAt(s)} />
-        {after}
-      </div>
-    )
-  }
-
   const slot = (s: FocusSession, i: number) => {
     const entry = strip && i > 0 ? strip.items[i - 1] : null
     const mark = hairline(entry?.reason)
@@ -1259,7 +1245,6 @@ export function Home({
           {sessionNum(s, mobile ? 64 : 76)}
           <div className="gauge-name" style={{ fontSize: u(mobile ? 20 : 22) }}><Atoms text={titleOf(s)} /></div>
           {sub && <div className={subClass(s)}><Atoms text={sub} /></div>}
-          {totalLine(s)}
         </div>
       )
     }

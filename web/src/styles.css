@@ -1384,7 +1384,6 @@ button, [role='button'], a { touch-action: manipulation; }
 .strip-dots i.ring.now { background: none; border-color: var(--sun); }
 .pause-glyph { position: absolute; left: 50%; top: 71.875%; width: calc(20 * var(--u)); height: calc(20 * var(--u)); margin-left: calc(-10 * var(--u)); fill: var(--quiet); opacity: 0; pointer-events: none; transition: opacity 300ms ease; }
 .pause-glyph.on { opacity: 1; }
-.slot .total { margin-top: calc(2 * var(--u)); display: inline-flex; justify-content: center; }
 .circle-face.picking .strip-dots { opacity: 1; }
 .circle-face.picking .slot-gap { height: 0 !important; }
 /* a vertical pull: the words follow the finger and the way it is heading names itself */

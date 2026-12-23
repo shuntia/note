@@ -601,7 +601,6 @@ export const ja: Dict = {
   "session.stop": "停止",
   "session.pullDone": "完了",
   "session.pullStop": "停止",
-  "session.inAll": "計{t}",
   "session.stopped": "停止しました",
   "session.workTime": "作業時間",
   "settings.about": "あなたについて",

@@ -600,7 +600,6 @@ export const en = {
   "session.stop": "Stop",
   "session.pullDone": "Done",
   "session.pullStop": "Stop",
-  "session.inAll": "{t} in all",
   "session.stopped": "Stopped",
   "session.workTime": "Work time",
   "settings.about": "About you",
