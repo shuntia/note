@@ -118,7 +118,6 @@ const STRINGS = {
     widgetPaused: 'Paused',
     widgetUntil: 'until {t}',
     widgetRound: 'round {n}',
-    widgetTotal: '{t} in all',
   },
   ja: {
     show: '表示',
@@ -164,7 +163,6 @@ const STRINGS = {
     widgetPaused: '一時停止中',
     widgetUntil: '{t}まで',
     widgetRound: '{n}周目',
-    widgetTotal: '計{t}',
   },
 }
 
@@ -831,7 +829,7 @@ function turnWidget() {
 }
 
 function widgetWords() {
-  const keys = ['widgetPause', 'widgetResume', 'widgetSkipBreak', 'widgetStop', 'widgetDone', 'widgetPaused', 'widgetUntil', 'widgetRound', 'widgetTotal']
+  const keys = ['widgetPause', 'widgetResume', 'widgetSkipBreak', 'widgetStop', 'widgetDone', 'widgetPaused', 'widgetUntil', 'widgetRound']
   return { lang, ...Object.fromEntries(keys.map((k) => [k, s(k)])) }
 }
 

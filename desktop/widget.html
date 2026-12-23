@@ -200,9 +200,6 @@
     setText($('status'), status)
     const more = []
     if (clock.pomodoro && Number.isFinite(round)) more.push(say('widgetRound', { n: round }))
-    if (Number.isFinite(clock.sessionStart)) {
-      more.push(say('widgetTotal', { t: fmt(Math.max(0, Math.floor((now - clock.sessionStart) / 1000))) }))
-    }
     setText($('more'), more.join(' · '))
 
     const icon = paused ? PLAY : PAUSE

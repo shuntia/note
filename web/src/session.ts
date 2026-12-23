@@ -144,7 +144,6 @@ export type WidgetClock = {
   breakSec: number | null
   title: string
   round: number | null
-  sessionStart: number
 }
 
 export function widgetClock(s: FocusSession, prefer: CounterMode): WidgetClock {
@@ -160,6 +159,5 @@ export function widgetClock(s: FocusSession, prefer: CounterMode): WidgetClock {
     breakSec: pomodoro && s.break_min !== null ? s.break_min * 60 : null,
     title: s.leaf_title ?? s.title,
     round: pomodoro ? s.round : null,
-    sessionStart: effectiveStart(s),
   }
 }

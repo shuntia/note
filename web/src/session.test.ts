@@ -27,23 +27,22 @@ test('the widget clock times a pomodoro by its phase and a plain session by its 
   })
   expect(widgetClock(pomodoro, 'elapsed')).toEqual({
     start: at('2026-09-30T12:25:01Z'), total: 300, pomodoro: true, onBreak: true, prefer: 'elapsed', pausedAt: null, workSec: 1500, breakSec: 300,
-    title: 'Chapter 3', round: 2, sessionStart: at('2026-09-30T12:00:00Z'),
+    title: 'Chapter 3', round: 2,
   })
   const plain = started('2026-09-30T12:00:00Z', { mode: 'single', planned_min: 30, paused_ms: 2000, paused_at: '2026-09-30T12:10:00Z' })
   expect(widgetClock(plain, 'remaining')).toEqual({
     start: at('2026-09-30T12:00:02Z'), total: 1800, pomodoro: false, onBreak: false, prefer: 'remaining', pausedAt: at('2026-09-30T12:10:00Z'), workSec: null, breakSec: null,
-    title: 'Read', round: null, sessionStart: at('2026-09-30T12:00:02Z'),
+    title: 'Read', round: null,
   })
 })
 
 const seg = (o: Record<string, unknown>) => ({ id: 1, task_id: null, leaf_id: null, title: 'x', planned_min: null, from_ms: 0, to_ms: null, outcome: null, ...o })
 
-test('the widget times the current task from its segment and the session from its start', () => {
+test('the widget times the current task from its segment', () => {
   const s = started('2026-09-30T12:00:00Z', { mode: 'single', planned_min: 15, paused_ms: 5000, task_from_ms: 1_800_000, leaf_id: 7 })
   const c = widgetClock(s, 'elapsed')
   expect(c.start).toBe(at('2026-09-30T12:30:05Z'))
   expect(c.total).toBe(900)
-  expect(c.sessionStart).toBe(at('2026-09-30T12:00:05Z'))
 })
 
 test('time per task is the sum of its segments, the open one running to now', () => {
