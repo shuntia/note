@@ -171,10 +171,25 @@ fn run_stages(
             let _ = writeln!(opening, "- {}: {}", crate::notes::short(&n.id), n.title);
         }
     }
+    let past = {
+        let standing = std::fs::read_to_string(crate::context::standing_path(deps.config_dir, username)).unwrap_or_default();
+        crate::standing::past(&standing, date, &crate::standing::read_kept(deps.config_dir, username))
+    };
+    if !past.is_empty() {
+        opening.push_str(crate::model_text::standing_to_settle(lang));
+        for s in &past {
+            let _ = writeln!(opening, "- {s}");
+        }
+    }
     let at = std::time::Instant::now();
     let outcome = skip.is_none().then(|| {
         crate::agent::run_session(deps, user_id, username, crate::tools::SessionKind::Nightly, now, &[], &opening)
     });
+    if matches!(outcome, Some(Ok(_))) && !past.is_empty() {
+        if let Err(e) = crate::standing::keep_unsettled(deps.config_dir, username, &past) {
+            note("standing_keep_error", &e.into());
+        }
+    }
     if let Some(outcome) = &outcome {
         report.stage("session", at, outcome.as_ref().err());
     }
@@ -598,6 +613,33 @@ mod tests {
         run_for_user(&deps(&db, &tmp, &llm), 1, "aki", now, true).unwrap();
         let conn = db.lock().unwrap();
         assert!(close_day_rows(&conn).is_empty());
+    }
+
+    #[test]
+    fn the_night_is_given_the_standing_lines_gone_past_and_what_it_leaves_is_kept() {
+        let (db, tmp) = env("UTC", "03:00");
+        let path = crate::context::standing_path(tmp.path(), "aki");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, "Home since Aug 1. Submit by Aug 20. Exam Sep 3.\n").unwrap();
+        db.lock().unwrap().execute("UPDATE users SET last_active_at = '2026-08-30T20:00:00Z'", []).unwrap();
+        let llm = MockLLM::scripted(vec![
+            ChatResponse {
+                text: String::new(),
+                tool_calls: vec![ToolCall {
+                    id: "1".into(),
+                    name: "context_edit".into(),
+                    args: r#"{"find":"Submit by Aug 20. ","replace":""}"#.into(),
+                }],
+            },
+            ChatResponse { text: "good morning".into(), tool_calls: vec![] },
+        ]);
+        run_for_user(&deps(&db, &tmp, &llm), 1, "aki", "2026-08-31T03:05:00Z".parse().unwrap(), true).unwrap();
+
+        let opening = format!("{:?}", llm.seen()[0].messages.last().unwrap());
+        assert!(opening.contains("- Home since Aug 1.") && opening.contains("- Submit by Aug 20."), "{opening}");
+        assert!(!opening.contains("- Exam Sep 3."), "{opening}");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "Home since Aug 1. Exam Sep 3.\n");
+        assert_eq!(crate::standing::read_kept(tmp.path(), "aki"), ["Home since Aug 1."]);
     }
 
     #[test]

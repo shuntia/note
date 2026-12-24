@@ -556,6 +556,13 @@ pub fn notes_to_settle(l: Lang) -> &'static str {
     )
 }
 
+pub fn standing_to_settle(l: Lang) -> &'static str {
+    l.of(
+        "\n\nStanding context lines whose dates have passed; settle each with context_edit: rewrite it to what is true now, or remove it (history worth keeping goes to memory_save). One you leave as it is stays, unmarked:\n",
+        "\n\n日付が過ぎた常設コンテキストの文。context_edit で一つずつ片付ける: 今の事実に書き換えるか削除する（残す価値のある経緯は memory_save へ）。そのまま残した文は残し、印も外れる:\n",
+    )
+}
+
 pub fn nightly_opening(l: Lang, date: jiff::civil::Date) -> String {
     match l {
         Lang::En => format!("Nightly run for {date}."),

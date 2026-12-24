@@ -16,16 +16,17 @@ pub fn edit(
     ctx: &ToolCtx,
     args: EditArgs,
 ) -> Result<serde_json::Value, ToolError> {
-    let _ = conn;
-    let result = match (args.find, args.replace, args.append) {
+    let (result, change) = match (args.find, args.replace, args.append) {
         (Some(find), Some(replace), None) => {
             check_text("find", &find)?;
             check_text("replace", &replace)?;
-            crate::context::edit_replace(ctx.config_dir, ctx.username, &find, &replace)
+            let change = format!("{} → {}", clip(&find), if replace.trim().is_empty() { "(removed)".into() } else { clip(&replace) });
+            (crate::context::edit_replace(ctx.config_dir, ctx.username, &find, &replace), change)
         }
         (None, None, Some(text)) => {
             check_text("append", &text)?;
-            crate::context::edit_append(ctx.config_dir, ctx.username, &text)
+            let change = format!("+ {}", clip(&text));
+            (crate::context::edit_append(ctx.config_dir, ctx.username, &text), change)
         }
         _ => {
             return Err(ToolError::rejected(
@@ -34,9 +35,22 @@ pub fn edit(
         }
     };
     match result {
-        Ok(()) => Ok(serde_json::json!({ "ok": true })),
+        Ok(()) => {
+            let _ = crate::log::record(conn, Some(ctx.user_id), "standing_edit", &change);
+            Ok(serde_json::json!({ "ok": true }))
+        }
         Err(crate::context::EditError::Io(e)) => Err(ToolError::internal(e.to_string())),
         Err(e) => Err(ToolError::rejected(e.to_string())),
+    }
+}
+
+const CHANGE_CHARS: usize = 300;
+
+fn clip(s: &str) -> String {
+    let flat = s.split_whitespace().collect::<Vec<_>>().join(" ");
+    match flat.char_indices().nth(CHANGE_CHARS) {
+        Some((at, _)) => format!("{}…", &flat[..at]),
+        None => flat,
     }
 }
 
@@ -128,6 +142,10 @@ mod tests {
         let text = std::fs::read_to_string(
             crate::context::standing_path(tmp.path(), "aki")).unwrap();
         assert!(text.contains("exams done"));
+        let logged: Vec<String> = conn
+            .prepare("SELECT detail FROM event_log WHERE kind = 'standing_edit' ORDER BY id").unwrap()
+            .query_map([], |r| r.get(0)).unwrap().collect::<Result<_, _>>().unwrap();
+        assert_eq!(logged, ["+ - exam week", "exam week → exams done"]);
     }
 
     #[test]

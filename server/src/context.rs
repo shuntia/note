@@ -208,6 +208,7 @@ pub struct Sources {
     standing: String,
     nightly_notes: Option<(String, String)>,
     strategy: Option<(String, String)>,
+    kept: Vec<String>,
 }
 
 impl Sources {
@@ -217,7 +218,8 @@ impl Sources {
             .unwrap_or_else(|_| mt::no_standing(lang).into());
         let nightly_notes = read_dated(&nightly_notes_path(config_dir, username));
         let strategy = read_strategy(config_dir, username);
-        Self { ucfg, lang, standing, nightly_notes, strategy }
+        let kept = crate::standing::read_kept(config_dir, username);
+        Self { ucfg, lang, standing, nightly_notes, strategy, kept }
     }
 }
 
@@ -234,7 +236,7 @@ pub fn assemble_from(
     username: &str,
     now: jiff::Timestamp,
 ) -> Result<String> {
-    let Sources { ucfg, lang: l, standing, nightly_notes: notes, strategy } = sources;
+    let Sources { ucfg, lang: l, standing, nightly_notes: notes, strategy, kept } = sources;
     let l = *l;
     let (tz, tz_label) = match jiff::tz::TimeZone::get(&ucfg.timezone) {
         Ok(tz) => (tz, ucfg.timezone.clone()),
@@ -322,7 +324,8 @@ pub fn assemble_from(
         .as_ref()
         .map(|(week, body)| format!("{}\n\n{body}\n\n", mt::strategy_heading(l, week)))
         .unwrap_or_default();
-    Ok(format!("{}\n\n{}\n\n{strategy}{block}", mt::standing_heading(l), standing.trim()))
+    let standing = crate::standing::marked(standing.trim(), &crate::standing::past(standing, today, kept));
+    Ok(format!("{}\n\n{standing}\n\n{strategy}{block}", mt::standing_heading(l)))
 }
 
 fn end_of(e: &crate::plan::PlanEvent) -> &str {
@@ -1731,6 +1734,21 @@ mod tests {
         assert!(out.contains(&"d".repeat(600)), "{out}");
         assert!(!out.contains(&"d".repeat(601)), "{out}");
         assert!(!out.contains("NEEDLE"), "{out}");
+    }
+
+    #[test]
+    fn standing_sentences_whose_dates_have_passed_are_marked_unless_kept() {
+        let tmp = cfg_dir();
+        let (conn, uid) = user();
+        let path = standing_path(tmp.path(), "aki");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, "Home since Aug 1. Submit by Aug 20. Exam Sep 3.\n").unwrap();
+        let out = assemble(&conn, tmp.path(), tmp.path(), uid, "aki", now_ts()).unwrap();
+        assert!(out.contains("Home since Aug 1. (dates passed) Submit by Aug 20. (dates passed) Exam Sep 3."), "{out}");
+
+        crate::standing::keep_unsettled(tmp.path(), "aki", &["Home since Aug 1.".into()]).unwrap();
+        let out = assemble(&conn, tmp.path(), tmp.path(), uid, "aki", now_ts()).unwrap();
+        assert!(out.contains("Home since Aug 1. Submit by Aug 20. (dates passed)"), "{out}");
     }
 
     #[test]

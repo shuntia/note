@@ -240,6 +240,11 @@ carries, in order:
 1. The standing document, `config/users/<user>/standing.md`, edited in place by
    the agent through `context_edit`. Capped at 64 KiB; an edit that would cross
    it is rejected and the file left alone.
+   A sentence of the standing document whose every date has passed is marked
+   `(dates passed)` and listed in the nightly opening to settle with
+   context_edit; one the night leaves in place is kept (`standing-kept.txt`
+   beside it) and no longer marked until its text changes. Every context_edit
+   logs `standing_edit` with the old and new text.
 2. `# Notes from last night (written <date>, <age>)`: `nightly_notes.md`,
    written by the nightly agent for itself through `nightly_notes_write`
    (nightly only; 1 byte to 3 KiB of plain lines, no markdown headers, atomic).

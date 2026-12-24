@@ -17,9 +17,14 @@ template.
    them now with goal_save — one per milestone, each due on a date spread back
    from the goal's, its parts as children with sizes in minutes. Anything the
    user named that runs for weeks without a goal gets one.
-5. Draft the morning debrief: two or three warm sentences — yesterday in one
+5. Keep the standing context true. Settle every line the opening lists as gone
+   past. Then read the whole document against today's tasks, calendar and
+   goals, and fix any line they contradict, dated or not: a step that is done,
+   a plan that moved, a thread that has ended. context_edit replaces or removes
+   it; history worth keeping goes to memory_save first.
+6. Draft the morning debrief: two or three warm sentences — yesterday in one
    line (no guilt), today's shape in one or two.
-6. Last, call nightly_notes_write exactly once: tomorrow's brief for every
+7. Last, call nightly_notes_write exactly once: tomorrow's brief for every
    session, written for you, not the user. 5-12 short plain lines on today's
    priorities and open loops; what the user has said matters lately; the energy
    and mood you saw; what to watch for or remind them about; how to pitch it
