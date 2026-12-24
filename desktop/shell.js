@@ -9,6 +9,32 @@ function ringInfo(raw) {
   return { title: title || null }
 }
 
+const clip = (raw, max) => (typeof raw === 'string' ? [...raw.trim()].slice(0, max).join('') : '')
+
+const NOTICE_TEXT_MAX = 240
+const LINE_MAX = 4000
+const LINES_MAX = 30
+
+/** A notice the page hands the widget; null when it has nothing to show. */
+function widgetNotice(raw) {
+  if (!raw || typeof raw !== 'object') return null
+  const title = clip(raw.title, TITLE_MAX)
+  const body = clip(raw.body, NOTICE_TEXT_MAX)
+  if (!title && !body) return null
+  return { title, body, thread: Number.isSafeInteger(raw.thread) ? raw.thread : null }
+}
+
+/** The thread the widget's chat shows: the latest lines, each Note's or the user's. */
+function widgetThread(raw) {
+  if (!raw || typeof raw !== 'object' || !Array.isArray(raw.lines)) return null
+  const lines = raw.lines
+    .filter((l) => l && (l.who === 'me' || l.who === 'note') && typeof l.text === 'string')
+    .slice(-LINES_MAX)
+    .map((l) => ({ who: l.who, text: clip(l.text, LINE_MAX) }))
+    .filter((l) => l.text)
+  return { thread: Number.isSafeInteger(raw.thread) ? raw.thread : null, lines, pending: raw.pending === true }
+}
+
 function cornerBounds(area, size, margin) {
   return {
     x: Math.round(area.x + area.width - size.width - margin),
@@ -102,6 +128,8 @@ function acceleratorLabel(accel, platform) {
 }
 
 module.exports = {
+  widgetNotice,
+  widgetThread,
   BIND_DEFAULTS,
   LAUNCHER_HEIGHT,
   accelerator,

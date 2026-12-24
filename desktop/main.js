@@ -34,6 +34,8 @@ const {
   launcherHeight,
   micSettingsUrl,
   ringInfo,
+  widgetNotice,
+  widgetThread,
   shellBinds,
   spellLanguages,
 } = require('./shell')
@@ -49,6 +51,7 @@ const {
   updateMode,
 } = require('./updates')
 const { onWayland, waylandSwitches } = require('./wayland')
+const { snap, cornerOf, glide } = require('./snap')
 
 const BAKED_URL = require('./package.json').noteUrl
 const ICONS = path.join(__dirname, 'icons')
@@ -647,9 +650,23 @@ function openRing(info) {
 }
 
 // Forgotten at once, so a ring right after this opens a fresh popup rather than the one closing.
+function ringWidget(info) {
+  widgetRing = info
+  clearTimeout(ringLimit)
+  ringLimit = setTimeout(closeRing, RING_LIMIT_MS)
+  fitWidget()
+  shapeWidget()
+  tellWidget()
+}
+
 function closeRing() {
   clearTimeout(ringLimit)
   ringLimit = null
+  if (widgetRing) {
+    widgetRing = null
+    tellWidget()
+    fitWidget()
+  }
   if (ringBounce !== null) app.dock?.cancelBounce(ringBounce)
   ringBounce = null
   const popup = ringWin
@@ -762,12 +779,23 @@ const WIDGET_DISC = 124
 const WIDGET_WIDE = 520
 const WIDGET_MARGIN = 24
 const WIDGET_CORNERS = ['bottom-right', 'bottom-left', 'top-right', 'top-left']
+const WIDGET_CHAT = { width: 380, height: 520 }
+// The disc's inset square is what snaps; the window's 8px of padding sits outside it.
+const WIDGET_SNAP = { size: WIDGET_DISC, margin: WIDGET_MARGIN, pull: 28 }
+const WIDGET_SETTLE_PULL = 72
+const WIDGET_SETTLE_FRAMES = 12
 // Where the disc's square sits on screen. The window always spans the strip's full length toward the
 // screen's middle, and only its shape grows, so extending never resizes or moves it.
 let widgetAt = null
 let widgetWide = false
 let widgetSide = 'left'
 let widgetGrab = null
+let widgetGliding = null
+// 'disc' at rest, or what the widget has opened into: a notice, a ring, or the chat.
+let widgetMode = 'disc'
+let widgetShown = null
+let widgetRing = null
+let widgetChatThread = null
 
 function widgetCorner() {
   const corner = readState().widgetCorner
@@ -794,9 +822,29 @@ function facing() {
   return widgetAt.x + WIDGET_DISC / 2 > area.x + area.width / 2 ? 'left' : 'right'
 }
 
+function widgetArea() {
+  return screen.getDisplayMatching({ ...widgetAt, width: WIDGET_DISC, height: WIDGET_DISC }).workArea
+}
+
+// The chat opens upward from a disc in the lower half of the screen, downward from one in the upper half.
+function widgetRise() {
+  if (wayland) return 'down'
+  const area = widgetArea()
+  return widgetAt.y + WIDGET_DISC / 2 > area.y + area.height / 2 ? 'up' : 'down'
+}
+
 function widgetBounds() {
+  if (widgetMode === 'chat') {
+    const x = widgetSide === 'left' ? widgetAt.x + WIDGET_DISC - WIDGET_CHAT.width : widgetAt.x
+    const y = widgetRise() === 'up' ? widgetAt.y + WIDGET_DISC - WIDGET_CHAT.height : widgetAt.y
+    return { x, y, ...WIDGET_CHAT }
+  }
   const x = widgetSide === 'left' ? widgetAt.x - (WIDGET_WIDE - WIDGET_DISC) : widgetAt.x
   return { x, y: widgetAt.y, width: WIDGET_WIDE, height: WIDGET_DISC }
+}
+
+function widgetPlace() {
+  widgetWin?.webContents.send('widget:place', { side: widgetSide, rise: widgetRise() })
 }
 
 function placeWidget() {
@@ -809,13 +857,15 @@ function placeWidget() {
 // so hovering the disc reaches the page and widens it.
 function shapeWidget() {
   if (!widgetWin || widgetWin.isDestroyed()) return
+  const open = widgetWide || widgetMode !== 'disc' || widgetRing !== null
   if (process.platform !== 'linux') {
-    widgetWin.setIgnoreMouseEvents(!widgetWide, { forward: true })
+    widgetWin.setIgnoreMouseEvents(!open, { forward: true })
     return
   }
+  const { width, height } = widgetBounds()
   const disc = { x: widgetSide === 'left' ? WIDGET_WIDE - WIDGET_DISC : 0, y: 0, width: WIDGET_DISC, height: WIDGET_DISC }
   try {
-    widgetWin.setShape([widgetWide ? { x: 0, y: 0, width: WIDGET_WIDE, height: WIDGET_DISC } : disc])
+    widgetWin.setShape([open ? { x: 0, y: 0, width, height } : disc])
   } catch {}
 }
 
@@ -826,6 +876,52 @@ function turnWidget() {
   widgetWin?.webContents.send('widget:side', widgetSide)
   placeWidget()
   shapeWidget()
+}
+
+function settleWidget(to) {
+  clearInterval(widgetGliding)
+  const steps = glide(widgetAt, to, WIDGET_SETTLE_FRAMES)
+  const done = () => {
+    widgetGliding = null
+    const corner = cornerOf(widgetAt, widgetArea(), WIDGET_SNAP)
+    writeState(corner ? { widgetCorner: corner } : { widget: widgetAt, widgetCorner: 'free' })
+    turnWidget()
+    widgetPlace()
+  }
+  if (!steps.length) return done()
+  widgetGliding = setInterval(() => {
+    widgetAt = steps.shift()
+    placeWidget()
+    if (!steps.length) {
+      clearInterval(widgetGliding)
+      done()
+    }
+  }, 16)
+}
+
+function setWidgetMode(mode) {
+  if (mode === widgetMode) return
+  widgetMode = mode
+  if (mode !== 'notice') widgetShown = null
+  placeWidget()
+  shapeWidget()
+  widgetPlace()
+  if (mode === 'chat') {
+    widgetWin?.focus()
+    win?.webContents.send('desktop:widgetChat', { op: 'open', thread: widgetChatThread })
+  }
+  fitWidget()
+}
+
+// What the widget shows besides the clock, sent again whenever its page loads.
+function widgetNews() {
+  if (widgetRing) return { kind: 'ring', title: widgetRing.title ?? '' }
+  if (widgetShown) return { kind: 'message', title: widgetShown.title, body: widgetShown.body }
+  return null
+}
+
+function tellWidget() {
+  widgetWin?.webContents.send('widget:notice', widgetNews())
 }
 
 function widgetWords() {
@@ -839,6 +935,7 @@ function openWidget() {
   widgetAt = widgetHome()
   widgetWide = false
   widgetSide = facing()
+  if (widgetMode === 'chat') widgetMode = 'disc'
   widgetWin = new BrowserWindow({
     ...widgetBounds(),
     show: false,
@@ -851,7 +948,7 @@ function openWidget() {
     fullscreenable: false,
     skipTaskbar: true,
     alwaysOnTop: true,
-    title: 'Note timer',
+    title: 'Note widget',
     webPreferences: {
       contextIsolation: true,
       nodeIntegration: false,
@@ -869,11 +966,16 @@ function openWidget() {
   own.on('closed', () => {
     if (widgetWin === own) widgetWin = null
   })
+  own.on('blur', () => {
+    if (widgetMode === 'chat') own.webContents.send('widget:blur')
+  })
   own.webContents.on('will-navigate', (event) => event.preventDefault())
   own.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
   own.webContents.on('did-finish-load', () => {
     own.webContents.send('widget:words', widgetWords())
     own.webContents.send('widget:clock', widgetClock)
+    own.webContents.send('widget:place', { side: widgetSide, rise: widgetRise() })
+    own.webContents.send('widget:notice', widgetNews())
   })
   own.once('ready-to-show', () => {
     if (!own.isDestroyed()) own.showInactive()
@@ -885,13 +987,19 @@ function closeWidget() {
   const closing = widgetWin
   widgetWin = null
   widgetGrab = null
+  clearInterval(widgetGliding)
+  widgetGliding = null
+  widgetMode = 'disc'
+  widgetShown = null
   if (closing && !closing.isDestroyed()) closing.close()
 }
 
-// The widget stands in for the main window while a session runs and the window is minimized or hidden.
+const windowAway = () => !win || win.isDestroyed() || !win.isVisible() || win.isMinimized()
+
+// The widget stands in for the main window while it is minimized or hidden: for a running session, and for
+// whatever Note says or rings with until the widget folds back to its disc.
 function fitWidget() {
-  const away = !win || win.isDestroyed() || !win.isVisible() || win.isMinimized()
-  if (widgetClock && away) openWidget()
+  if (windowAway() && (widgetClock || widgetRing || widgetMode !== 'disc')) openWidget()
   else closeWidget()
 }
 
@@ -1066,15 +1174,59 @@ ipcMain.on('widget:wide', (event, wide) => {
 // The page drags the disc itself, since a drag region would swallow its click and hover.
 ipcMain.on('widget:drag', (event, phase, x, y) => {
   if (!fromWidget(event) || !Number.isFinite(x) || !Number.isFinite(y)) return
-  if (phase === 'start') widgetGrab = { x, y, at: widgetAt }
-  else if (phase === 'move' && widgetGrab) {
-    widgetAt = { x: Math.round(widgetGrab.at.x + x - widgetGrab.x), y: Math.round(widgetGrab.at.y + y - widgetGrab.y) }
+  if (widgetMode === 'chat') return
+  const raw = () => ({ x: widgetGrab.at.x + x - widgetGrab.x, y: widgetGrab.at.y + y - widgetGrab.y })
+  if (phase === 'start') {
+    clearInterval(widgetGliding)
+    widgetGrab = { x, y, at: widgetAt }
+  } else if (phase === 'move' && widgetGrab) {
+    widgetAt = snap(raw(), widgetArea(), WIDGET_SNAP)
     placeWidget()
   } else if (phase === 'end' && widgetGrab) {
+    const to = snap(raw(), widgetArea(), { ...WIDGET_SNAP, pull: WIDGET_SETTLE_PULL })
     widgetGrab = null
-    writeState({ widget: widgetAt, widgetCorner: 'free' })
-    turnWidget()
+    settleWidget(to)
   }
+})
+
+const WIDGET_MODES = ['disc', 'notice', 'chat']
+ipcMain.on('widget:mode', (event, mode) => {
+  if (fromWidget(event) && WIDGET_MODES.includes(mode)) setWidgetMode(mode)
+})
+
+ipcMain.on('widget:ring', (event, action) => {
+  if (!fromWidget(event) || !widgetRing) return
+  if (action === 'answer') answerRing()
+  else if (action === 'decline') declineRing()
+})
+
+const SAY_MAX = 4000
+ipcMain.on('widget:say', (event, text) => {
+  if (!fromWidget(event) || typeof text !== 'string' || !text.trim() || text.length > SAY_MAX) return
+  win?.webContents.send('desktop:widgetChat', { op: 'send', thread: widgetChatThread, text: text.trim() })
+})
+
+// Shown only while the window is away; the page falls back to a system notification otherwise.
+ipcMain.handle('desktop:widgetNotice', (event, raw) => {
+  if (!fromApp(event) || !windowAway()) return false
+  const notice = widgetNotice(raw)
+  if (!notice) return false
+  widgetShown = notice
+  widgetChatThread = notice.thread ?? widgetChatThread
+  if (widgetMode === 'disc') widgetMode = 'notice'
+  fitWidget()
+  placeWidget()
+  shapeWidget()
+  tellWidget()
+  return true
+})
+
+ipcMain.on('desktop:widgetThread', (event, raw) => {
+  if (!fromApp(event)) return
+  const thread = widgetThread(raw)
+  if (!thread) return
+  if (thread.thread !== null) widgetChatThread = thread.thread
+  widgetWin?.webContents.send('widget:thread', thread)
 })
 
 const WIDGET_ACTIONS = ['pause', 'resume', 'skipBreak', 'stop', 'done']
@@ -1090,6 +1242,7 @@ ipcMain.on('desktop:changeServer', (event) => {
 ipcMain.on('desktop:ring', (event, raw) => {
   if (!fromApp(event)) return
   const info = ringInfo(raw)
+  if (info && windowAway() && !ringWin) return ringWidget(info)
   if (info) return openRing(info)
   showWindow()
   if (process.platform === 'darwin') app.dock?.bounce('critical')
@@ -1102,17 +1255,23 @@ ipcMain.on('desktop:ringStop', (event) => {
 
 const fromRing = (event) => Boolean(ringWin) && event.sender === ringWin.webContents
 
-ipcMain.on('ring:answer', (event) => {
-  if (!fromRing(event)) return
+function answerRing() {
   closeRing()
   showWindow()
   win?.webContents.send('desktop:ringAction', 'answer')
+}
+
+function declineRing() {
+  closeRing()
+  win?.webContents.send('desktop:ringAction', 'decline')
+}
+
+ipcMain.on('ring:answer', (event) => {
+  if (fromRing(event)) answerRing()
 })
 
 ipcMain.on('ring:decline', (event) => {
-  if (!fromRing(event)) return
-  closeRing()
-  win?.webContents.send('desktop:ringAction', 'decline')
+  if (fromRing(event)) declineRing()
 })
 
 // `status` is the OS's own answer where it keeps one (macOS, Windows), else 'unknown'.

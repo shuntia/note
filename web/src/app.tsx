@@ -18,6 +18,7 @@ import { chunk, whenIdle } from './chunk'
 import { trailing } from './coalesce'
 import { notice } from './call/tones'
 import { desktop, noticesOn, ringable, systemNotice } from './desktop'
+import { serveWidgetChat } from './widgetChat'
 import { takeMe } from './early'
 import { Jot } from './jot'
 import { useMedia } from './hooks'
@@ -322,6 +323,30 @@ export function App() {
     desktop()?.widgetClock?.(session ? widgetClock(session, readPrefs().counter) : null)
   }, [session])
 
+  const widgetChat = useRef<{ changed(): void } | null>(null)
+  useEffect(() => {
+    const shell = desktop()
+    if (!me || !shell?.onWidgetChat) return
+    const served = serveWidgetChat({
+      shell,
+      messages: api.conversationMessages,
+      latest: async () => {
+        const all = await api.conversations()
+        return all.reduce<(typeof all)[number] | null>((a, c) => (!a || c.updated_at > a.updated_at ? c : a), null)?.id ?? null
+      },
+      talk: async (text, thread) => {
+        const reply = await api.talk(text, thread ?? undefined)
+        onChanged()
+        return reply
+      },
+    })
+    widgetChat.current = served
+    return () => {
+      widgetChat.current = null
+      served.stop()
+    }
+  }, [me, onChanged])
+
   useEffect(
     () =>
       desktop()?.onWidgetAction?.((action) => {
@@ -423,11 +448,15 @@ export function App() {
   useEffect(() => {
     if (!me) return
     return connectEvents((ev) => {
-      if (desktop() && noticesOn()) {
+      const shell = desktop()
+      if (shell && noticesOn()) {
         notice()
         const thread = ev.conversation_id
-        systemNotice(ev.title, ev.body, thread === null ? undefined : () => openConversation(thread))
+        const fallback = () => systemNotice(ev.title, ev.body, thread === null ? undefined : () => openConversation(thread))
+        if (shell.widgetNotice) void shell.widgetNotice({ title: ev.title, body: ev.body, thread }).then((shown) => shown || fallback(), fallback)
+        else fallback()
       }
+      widgetChat.current?.changed()
       // A check-in (it carries its event) or an urgent ask has its question waiting in
       // the thread: it sits under the Now arc, with a toast to reach it from
       // anywhere else; a session's notices are toasts over whatever is open.
@@ -448,7 +477,10 @@ export function App() {
         }
       } else if (!ev.shown_in_app) notify(text)
       onChanged()
-    }, onChanged)
+    }, () => {
+      onChanged()
+      widgetChat.current?.changed()
+    })
   }, [me, onChanged, openConversation])
 
   if (me === undefined) return null
