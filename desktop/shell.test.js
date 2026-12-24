@@ -2,7 +2,7 @@
 
 const test = require('node:test')
 const assert = require('node:assert/strict')
-const { LAUNCHER_HEIGHT, centered, clampZoom, cornerBounds, launcherHeight, micSettingsUrl, ringInfo, spellLanguages } = require('./shell')
+const { LAUNCHER_HEIGHT, centered, clampZoom, cornerBounds, launcherHeight, micSettingsUrl, ringInfo, spellLanguages, widgetNotice, widgetThread } = require('./shell')
 
 test('a ring without details is an old page that wants the window', () => {
   assert.equal(ringInfo(undefined), null)
@@ -72,4 +72,22 @@ test('saved binds fall back to the defaults, and null stays unbound', () => {
   assert.equal('extra' in binds, false)
   assert.equal(acceleratorLabel('CommandOrControl+Shift+Space', 'darwin'), '⌘⇧Space')
   assert.equal(acceleratorLabel('CommandOrControl+Shift+Space', 'linux'), 'Ctrl+Shift+Space')
+})
+
+test('a widget notice keeps its words short and its thread only as a number', () => {
+  assert.equal(widgetNotice(null), null)
+  assert.equal(widgetNotice({ title: ' ', body: '' }), null)
+  assert.deepEqual(widgetNotice({ title: ' Note ', body: 'Start the essay?', thread: 7 }), { title: 'Note', body: 'Start the essay?', thread: 7 })
+  assert.equal(widgetNotice({ title: 'x', thread: '7' }).thread, null)
+  assert.equal([...widgetNotice({ body: 'あ'.repeat(500) }).body].length, 240)
+})
+
+test("a widget thread keeps the latest of Note's and the user's lines", () => {
+  assert.equal(widgetThread({}), null)
+  const lines = Array.from({ length: 40 }, (_, i) => ({ who: i % 2 ? 'note' : 'me', text: `line ${i}` }))
+  const out = widgetThread({ thread: 3, lines: [...lines, { who: 'tool', text: 'x' }, { who: 'me', text: '  ' }], pending: true })
+  assert.equal(out.thread, 3)
+  assert.equal(out.pending, true)
+  assert.equal(out.lines.length, 29, 'the last thirty, less the blank one')
+  assert.deepEqual(out.lines.at(-1), { who: 'note', text: 'line 39' })
 })

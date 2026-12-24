@@ -23,6 +23,10 @@ export type MicAccess = {
   status: 'not-determined' | 'granted' | 'denied' | 'restricted' | 'unknown'
   settings: boolean
 }
+// What the widget's chat asks of the page: the thread to show, or a line the user wrote into it.
+export type WidgetChatAsk = { op: 'open'; thread: number | null } | { op: 'send'; thread: number | null; text: string }
+export type WidgetLine = { who: 'me' | 'note'; text: string }
+export type WidgetThread = { thread: number | null; lines: WidgetLine[]; pending: boolean }
 export type NoteDesktop = {
   ring(info?: { title?: string }): void
   ringStop?(): void
@@ -41,6 +45,10 @@ export type NoteDesktop = {
   inCall?(on: boolean): void
   widgetClock?(clock: WidgetClock | null): void
   onWidgetAction?(fn: (action: WidgetAction) => void): () => void
+  // False when the window is in view, so the page shows the notice itself.
+  widgetNotice?(notice: { title: string; body: string; thread: number | null }): Promise<boolean>
+  onWidgetChat?(fn: (ask: WidgetChatAsk) => void): () => void
+  widgetThread?(thread: WidgetThread): void
   shown?(): Promise<boolean | null>
   onShown?(fn: (shown: boolean) => void): () => void
   micAccess?(): Promise<MicAccess | null>
