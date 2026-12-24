@@ -49,7 +49,7 @@ export function DayLine({
   )
   const settled = events.filter(
     (ev) =>
-      (ev.status === 'done' || ev.status === 'dropped') &&
+      ev.status === 'done' &&
       minutesOf(ev.end_wall_time ?? ev.wall_time) <= now,
   )
   const filled = nextId ?? ahead[0]?.id

@@ -53,7 +53,6 @@
 .dl-band.busy { background: color-mix(in oklch, var(--ink) 7%, transparent); }
 .dl-band.once { background: none; border: 1.5px solid var(--line); }
 .dl-band.once.fixed { border-color: var(--quiet); }
-.dl-band.skipped { background: none; border: 1.5px dashed var(--line); }
 .dl-band.free { background: color-mix(in srgb, var(--sun) 16%, transparent); }
 .dl-band.once.free { border-color: var(--sun-ink); }
 .dl-band.past { opacity: 0.5; }
@@ -71,8 +70,6 @@
 .cal-list li { display: grid; grid-template-columns: 6rem minmax(0, 1fr) auto; align-items: center; gap: 0.75rem; min-height: max(2rem, calc(2.75rem * var(--dense))); color: var(--ink); }
 .cal-list li button { text-align: left; background: none; border: 0; padding: 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; cursor: pointer; color: inherit; font: inherit; }
 .cal-list li.past { color: var(--faint); opacity: 0.7; }
-.cal-list li.skipped { color: var(--faint); }
-.cal-list li.skipped button { text-decoration: line-through; text-decoration-color: var(--line); }
 .cal-list .glyph { width: 1rem; height: 1rem; color: var(--faint); }
 .cal-empty { margin: 0; color: var(--faint); font-size: 0.9375rem; }
 
@@ -106,7 +103,6 @@
 .band.busy { background: color-mix(in oklch, var(--ink) 7%, transparent); color: var(--ink); }
 .band.once { background: none; box-shadow: inset 0 0 0 1.5px var(--quiet); color: var(--ink); }
 .band.once.fixed { box-shadow: inset 0 0 0 1.5px var(--ink); }
-.band.skipped { background: none; box-shadow: none; border: 1.5px dashed var(--line); }
 .band.free { background: none; box-shadow: none; border: 1.5px dashed var(--sun-ink); color: var(--sun-ink); z-index: 1; }
 /* the day's own attention, laid over the free time it was given */
 .band.task { background: var(--haze-strong); color: var(--ink); border-left: 2px solid var(--sun-ink); border-radius: 0.1875rem 0.4375rem 0.4375rem 0.1875rem; }

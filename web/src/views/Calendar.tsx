@@ -67,7 +67,6 @@ type Occurrence = {
   start: number
   end: number
   once: boolean
-  skipped: boolean
 }
 
 function occurrencesOn(entries: CalendarEntry[], date: string): Occurrence[] {
@@ -80,12 +79,12 @@ function occurrencesOn(entries: CalendarEntry[], date: string): Occurrence[] {
           (!e.until_date || date <= e.until_date)
         : e.on_date === date,
     )
+    .filter((e) => !e.exceptions.includes(date))
     .map((e) => ({
       entry: e,
       start: minutesOf(e.start_time),
       end: minutesOf(e.end_time),
       once: e.days === 0,
-      skipped: e.exceptions.includes(date),
     }))
     .sort((a, b) => a.start - b.start || a.end - b.end)
 }
@@ -136,7 +135,7 @@ function BlockMenu({ event, items }: { event: PlanEvent; items: OverflowItem[] }
 }
 
 const bandClass = (o: Occurrence, base: string) =>
-  [base, o.entry.kind, o.once ? 'once' : '', o.skipped ? 'skipped' : ''].filter(Boolean).join(' ')
+  [base, o.entry.kind, o.once ? 'once' : ''].filter(Boolean).join(' ')
 
 export function CalendarSection({
   notify,
@@ -425,9 +424,7 @@ function WeekStrip({
           <span className="ws-name">{weekday(dateOf(date), 'narrow')}</span>
           <span className="ws-num">{dateOf(date).getDate()}</span>
           <span className="ws-col">
-            {occurrencesOn(entries, date)
-              .filter((o) => !o.skipped)
-              .map((o) => (
+            {occurrencesOn(entries, date).map((o) => (
                 <span
                   key={o.entry.id}
                   className={`ws-seg ${o.entry.kind}`}
@@ -476,7 +473,6 @@ function DayBands({
             key={o.entry.id}
             className="dl-note cal-band"
             data-tip={`${spanOf(o)} ${o.entry.title}`}
-            data-tip-skipped={o.skipped ? '' : undefined}
             style={{ left: pct(o.start) }}
           />
         ) : (
@@ -484,7 +480,6 @@ function DayBands({
             key={o.entry.id}
             className={bandClass(o, 'dl-band cal-band')}
             data-tip={`${spanOf(o)} ${o.entry.title}`}
-            data-tip-skipped={o.skipped ? '' : undefined}
             style={{
               left: pct(o.start),
               width: `${Math.max(0.6, ((o.end - o.start) / (END - START)) * 100)}%`,
@@ -552,11 +547,11 @@ function DayList({
       {occ.map((o) => (
         <li
           key={o.entry.id}
-          className={[o.skipped ? 'skipped' : '', gone(o) ? 'past' : ''].filter(Boolean).join(' ')}
+          className={gone(o) ? 'past' : undefined}
         >
           <span className="home-when">{spanOf(o)}</span>
           <button onClick={() => onPick(o.entry)}>{o.entry.title}</button>
-          {o.entry.quiet && !o.skipped ? <BellOff /> : <span />}
+          {o.entry.quiet ? <BellOff /> : <span />}
         </li>
       ))}
     </ul>
@@ -632,7 +627,6 @@ function WeekGrid({
                   tabIndex={0}
                   data-opens=""
                   data-tip={`${spanOf(o)} ${o.entry.title}`}
-                  data-tip-skipped={o.skipped ? '' : undefined}
                   aria-label={`${o.entry.title} ${spanOf(o)}`}
                   style={{
                     top: `calc(var(--hour) * ${(o.start - START) / 60})`,
