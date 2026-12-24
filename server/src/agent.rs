@@ -2351,7 +2351,7 @@ mod tests {
         let (db, tmp) = env();
         let id = import_env(&db);
         let llm = MockLLM::scripted(vec![
-            brief_call("c1", format!(r#"{{"task_id":{id},"homework":false}}"#)),
+            brief_call("c1", format!(r#"{{"task_id":{},"homework":true}}"#, id + 1)),
             brief_call(
                 "c2",
                 format!(r#"{{"task_id":{id},"homework":true,"description":"second try"}}"#),
@@ -2372,7 +2372,7 @@ mod tests {
     fn two_rejected_briefs_end_the_import_session() {
         let (db, tmp) = env();
         let id = import_env(&db);
-        let bad = brief_call("c", format!(r#"{{"task_id":{id},"homework":false}}"#));
+        let bad = brief_call("c", format!(r#"{{"task_id":{},"homework":true}}"#, id + 1));
         let llm = MockLLM::scripted(vec![bad.clone(), bad.clone(), bad]);
         let mut d = deps(&db, &tmp, &llm);
         d.task_scope = Some(id);

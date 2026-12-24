@@ -94,9 +94,7 @@ tool, `task_brief`, aimed at that task:
 
 It answers `{"task_id", "outcome": "briefed"|"dropped", "steps_applied"}`
 (steps written, `0`, or `"kept"` when the task already had steps).
-`homework: false` drops the task and writes `"Not homework: <reason>"` as the
-description; the reason is required, at most 100 characters, and the rest of
-the call is ignored. The brief is one transaction.
+`homework: false` drops the task; the rest of the call is ignored. The brief is one transaction.
 
 A successful `task_brief` ends the session; a rejected one gets a single retry,
 so a session costs at most two provider calls. It cannot move anything into

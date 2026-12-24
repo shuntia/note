@@ -300,7 +300,6 @@ pub fn task_brief() -> Value {
         "properties": {
             "task_id": { "type": "integer" },
             "homework": { "type": "boolean", "description": "False drops it as not work; true writes the brief." },
-            "reason": { "type": "string", "description": "Why it is not work, under 100 characters." },
             "description": { "type": "string", "description": "At most 6 short plain lines." },
             "minutes": { "type": "integer", "description": "Focused minutes." },
             "category": { "type": "string", "description": "The course or source it came from." },

@@ -774,7 +774,7 @@ const TOOLS: &[ToolSpec] = tools![
          with task_save.",
     "task_brief": shapes::task_brief => run!(raw task_ops::brief), terminal_in = &[SessionKind::Import];
         "Brief this one imported assignment, in a single call that ends the session. homework false drops \
-         it, with reason saying why; true writes description, minutes, category (the course or source) and \
+         it; true writes description, minutes, category (the course or source) and \
          children, the children only when it has none yet.",
     "goal_find": shapes::goal_find => run!(raw goal_ops::find), share = Some(|s| s.goals), reads = true;
         "Read goals, soonest due first, with task and done counts and the next task due; id reads one with \

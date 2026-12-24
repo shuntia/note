@@ -169,7 +169,7 @@ async fn a_scripted_drop_reports_dropped() {
         call(
             "c1",
             "task_brief",
-            r#"{"task_id":1,"homework":false,"reason":"announcement about the field trip"}"#,
+            r#"{"task_id":1,"homework":false}"#,
         ),
         text("dropped"),
     ]));
@@ -187,7 +187,7 @@ async fn a_scripted_drop_reports_dropped() {
     assert_eq!(status, StatusCode::OK, "{v}");
     assert_eq!(v["outcome"], "dropped");
     assert_eq!(v["task"]["state"], "dropped");
-    assert!(v["task"]["description"].as_str().unwrap().starts_with("Not homework: "));
+    assert_eq!(v["task"]["description"], "");
 }
 
 #[tokio::test]
@@ -217,10 +217,10 @@ async fn a_session_that_changes_nothing_reports_unchanged() {
 
 #[tokio::test]
 async fn a_rejected_tool_call_is_reported_and_leaves_the_task_unchanged() {
-    // the scoped session refuses a foreign id, and a drop with no reason
+    // the scoped session refuses a foreign id
     let llm = Arc::new(MockLLM::scripted(vec![
         call("c1", "task_brief", r#"{"task_id":2,"homework":true,"description":"not mine"}"#),
-        call("c2", "task_brief", r#"{"task_id":1,"homework":false}"#),
+        call("c2", "task_brief", r#"{"task_id":2,"homework":false}"#),
         text("could not"),
     ]));
     let (app, cookie, _state, _cfg) = common::app_with_logged_in_user_llm_and_state(llm).await;

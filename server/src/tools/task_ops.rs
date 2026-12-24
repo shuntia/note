@@ -1231,7 +1231,6 @@ fn open_tasks(conn: &Connection, user_id: i64) -> Result<Vec<(i64, String)>, Too
 }
 
 const MAX_BRIEF_DESCRIPTION: usize = 2 * 1024;
-const MAX_REASON_CHARS: usize = 100;
 const MAX_CHILD_TITLE_CHARS: usize = 100;
 
 /// The whole import session in one call: either the task is dropped as not
@@ -1255,9 +1254,8 @@ pub fn brief(conn: &Connection, ctx: &ToolCtx, raw: &str) -> Result<Value, ToolE
     let Some(node) = tasks::node(conn, ctx.user_id, task_id).map_err(internal)? else {
         return Err(ToolError::not_found(format!("no task {task_id}")));
     };
-    let reason = o.take(&["reason", "why"]).and_then(|v| loose::text(&v)).unwrap_or_default();
     if !homework {
-        return drop_as_not_homework(conn, ctx, &node.task, &reason);
+        return drop_as_not_homework(conn, ctx, &node.task);
     }
     let mut env = Envelope::default();
     let mut patch = TaskPatch { actor: Actor::Agent, ..TaskPatch::default() };
@@ -1362,11 +1360,7 @@ pub fn brief(conn: &Connection, ctx: &ToolCtx, raw: &str) -> Result<Value, ToolE
     Ok(out)
 }
 
-fn drop_as_not_homework(conn: &Connection, ctx: &ToolCtx, task: &tasks::Task, reason: &str) -> Result<Value, ToolError> {
-    let reason = reason.trim();
-    if reason.is_empty() || reason.chars().count() > MAX_REASON_CHARS {
-        return Err(ToolError::rejected(format!("homework=false needs a reason of 1 to {MAX_REASON_CHARS} characters")));
-    }
+fn drop_as_not_homework(conn: &Connection, ctx: &ToolCtx, task: &tasks::Task) -> Result<Value, ToolError> {
     if task.state != "open" {
         return Err(ToolError::rejected(format!(
             "task {} is already {}; only an open task can be dropped",
@@ -1374,7 +1368,6 @@ fn drop_as_not_homework(conn: &Connection, ctx: &ToolCtx, task: &tasks::Task, re
         )));
     }
     let patch = TaskPatch {
-        description: Some(format!("Not homework: {reason}")),
         state: Some("dropped".into()),
         actor: Actor::Agent,
         ..TaskPatch::default()
@@ -1888,14 +1881,13 @@ mod tests {
     }
 
     #[test]
-    fn not_homework_drops_an_open_task_with_its_reason() {
+    fn not_homework_drops_an_open_task() {
         let (conn, tmp) = import_env();
-        assert_eq!(brief(&conn, &tmp, &json!({"task_id": 1, "homework": false})).unwrap_err().kind, "rejected");
-        let out = brief(&conn, &tmp, &json!({"task_id": 1, "homework": false, "reason": "class calendar"})).unwrap();
+        let out = brief(&conn, &tmp, &json!({"task_id": 1, "homework": false})).unwrap();
         assert_eq!(out["outcome"], "dropped");
         let t = task(&conn, 1);
-        assert_eq!((t.state.as_str(), t.description.as_str()), ("dropped", "Not homework: class calendar"));
-        assert_eq!(brief(&conn, &tmp, &json!({"task_id": 1, "homework": false, "reason": "again"})).unwrap_err().kind, "rejected");
+        assert_eq!((t.state.as_str(), t.description.as_str()), ("dropped", ""));
+        assert_eq!(brief(&conn, &tmp, &json!({"task_id": 1, "homework": false})).unwrap_err().kind, "rejected");
     }
 
     #[test]
