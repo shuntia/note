@@ -800,8 +800,8 @@ fn debrief_section(l: Lang, row: Option<&(String, String)>, today: jiff::civil::
 }
 
 /// Drops rows another section already shows: wake-up changes, which the order
-/// and plan carry; work-session rounds and started blocks, which Now and the
-/// plan carry; held rings, which their call outcome restates; order changes,
+/// and plan carry; work sessions starting, pointing at tasks and taking rounds,
+/// and blocks starting, which Now and the plan carry; held rings, which their call outcome restates; order changes,
 /// while the order is shown; and a trigger's firing, once what it said or why
 /// it stayed quiet is there.
 fn without_restated(rows: Vec<(String, String, String)>, order_shown: bool) -> Vec<(String, String, String)> {
@@ -817,7 +817,8 @@ fn without_restated(rows: Vec<(String, String, String)>, order_shown: bool) -> V
         .collect();
     rows.into_iter()
         .filter(|(_, kind, detail)| match kind.as_str() {
-            "wake_change" | "session_round" | "session_break" | "block_started" | "ring_held" => false,
+            "wake_change" | "session_round" | "session_break" | "work_session_started" | "work_session_pointed"
+            | "block_started" | "ring_held" => false,
             "order_changed" => !order_shown,
             "event_fired" => !event_of(detail).is_some_and(|id| answered.contains(&id)),
             _ => true,
@@ -1796,6 +1797,8 @@ mod tests {
             vec![
                 row("session_round", "session 3 round 2"),
                 row("session_break", "session 3 round 1"),
+                row("work_session_started", "session 3 \"essay\""),
+                row("work_session_pointed", "session 3 \"essay\""),
                 row("block_started", "event 9 holds \"essay\""),
                 row("ring_held", "event 8: busy"),
                 row("call_outcome", "event 8: Held: busy"),

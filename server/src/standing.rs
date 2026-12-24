@@ -38,8 +38,8 @@ pub fn keep_unsettled(config_dir: &Path, user: &str, flagged: &[String]) -> std:
     crate::context::write_atomic(&path, &(kept.join("\n") + "\n"))
 }
 
-/// The document's sentences, trimmed: split at line ends and after a period,
-/// semicolon or 。 that closes one.
+/// The document's sentences, trimmed: split at line ends and after a period or
+/// 。 that closes one.
 pub fn sentences(text: &str) -> Vec<&str> {
     let mut out = Vec::new();
     for line in text.lines() {
@@ -47,7 +47,7 @@ pub fn sentences(text: &str) -> Vec<&str> {
         let bytes: Vec<(usize, char)> = line.char_indices().collect();
         for (i, &(at, c)) in bytes.iter().enumerate() {
             let next_blank = bytes.get(i + 1).is_none_or(|(_, n)| n.is_whitespace());
-            let ends = c == '。' || ((c == '.' || c == ';') && next_blank);
+            let ends = c == '。' || (c == '.' && next_blank);
             if ends {
                 let end = at + c.len_utf8();
                 push_trimmed(&mut out, &line[start..end]);
@@ -217,6 +217,11 @@ mod tests {
             ["Two forms are separate — draft Nov 20, submit Nov 30.", "Meeting on 2026-12-23"]
         );
         assert_eq!(past(text, today, &["Meeting on 2026-12-23".into()]).len(), 1);
+    }
+
+    #[test]
+    fn a_semicolon_does_not_end_a_sentence() {
+        assert_eq!(sentences("Home since Oct 11: school 08:30-15:02; work 18:00. Next."), ["Home since Oct 11: school 08:30-15:02; work 18:00.", "Next."]);
     }
 
     #[test]
