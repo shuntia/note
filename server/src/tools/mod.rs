@@ -857,9 +857,9 @@ const TOOLS: &[ToolSpec] = tools![
          you still mean to, again with token, opening and brief. Refused while the user is busy \
          (working, in a calendar event or quiet window, outside their call hours) unless they \
          asked; being away from the app is no bar. In a wake-up the second call rings and \
-         waits: the result is \"Answered\" with on_the_call (the last lines said), \"Missed\", \
-         \"Declined\" or \"Failed\" (the opening then went as a message). You go on in the \
-         same thread.",
+         waits: an answered call settles the wake-up and you are not resumed; on \"Missed\", \
+         \"Declined\" or \"Failed\" (the opening then went as a message) you go on in the \
+         same thread, where only call_user rings again.",
     "work_end": schema::<work_ops::EndArgs> => run!(&work_ops::end), writes = true;
         "End the user's open work session when it has plainly been left: paused for long, or \
          they said they were done or stopped. Its own checks are dropped and its minutes \

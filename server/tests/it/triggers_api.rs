@@ -616,36 +616,37 @@ async fn a_missed_call_resumes_its_session_with_missed() {
 }
 
 #[tokio::test]
-async fn an_answered_call_resumes_its_session_with_what_was_said() {
-    let w = world(vec![
-        call("c1", "call_user", CHECK),
-        call("c2", "call_user", CONFIRM),
-        call("c3", "stay_quiet", r#"{"reason":"settled on the call"}"#),
-    ])
-    .await;
+async fn an_answered_call_ends_its_wait_without_another_session() {
+    let w = world(vec![call("c1", "call_user", CHECK), call("c2", "call_user", CONFIRM)]).await;
     let (state, rung) = rung_call(&w);
-    let thread = rung.conversation_id.unwrap();
-    {
-        let conn = w.state.db.lock().unwrap();
-        let t = jiff::Timestamp::now();
-        conn.execute(
-            "INSERT INTO voice_calls (id, user_id, direction, state, outcome, ring_by, created_at, conversation_id)
-             VALUES ('c1', 1, 'outbound', 'ended', 'answered', 'x', ?1, ?2)",
-            (t.to_string(), thread),
-        )
-        .unwrap();
-        note_server::talk::append_text(&conn, thread, "user", "I'll start the intro at eight", t).unwrap();
-        note_server::talk::append_text(&conn, thread, "assistant", "Good, eight it is.", t).unwrap();
-    }
     call_went(&w, &rung, &note_server::channels::calling::CallOutcome::Answered { call_id: "c1".into() });
     note_server::runner::sweep_once(&state);
 
-    let result = wait_results(&w, 2);
-    assert_eq!(result["result"], "Answered");
-    assert_eq!(result["on_the_call"], serde_json::json!(["user: I'll start the intro at eight", "you: Good, eight it is."]));
-    assert!(result.get("replies").is_none(), "the call's own words are not told twice");
+    assert_eq!(w.llm.seen().len(), 2, "the call itself was the conversation");
+    assert!(w.push.seen().is_empty());
     assert_eq!(statuses(&w), ["done", "done"]);
+    assert_eq!(logged(&w, "trigger_quiet"), ["event 2: settled on the call"]);
     assert_eq!(rows::<Option<String>>(&w, "SELECT outcome FROM outreach ORDER BY id")[0].as_deref(), Some("answered"));
+}
+
+#[tokio::test]
+async fn a_missed_ring_resumes_as_a_message_not_a_second_ring() {
+    let w = world(vec![
+        call("c1", "say", r#"{"text":"ready to talk the essay through?"}"#),
+        call("c2", "say", r#"{"text":"missed you; the essay when you can"}"#),
+    ])
+    .await;
+    lay_to_ring(&w, "day_start = \"\"\nclose_day_time = \"\"\ncalls_until = \"\"\n");
+    let web = Arc::new(KeptWeb(std::sync::Mutex::default()));
+    let state = w.state.clone().with_web_calls(web.clone());
+    note_server::runner::sweep_once(&state);
+    let rung = web.0.lock().unwrap().last().cloned().expect("the call rang");
+
+    call_went(&w, &rung, &note_server::channels::calling::CallOutcome::Missed);
+    note_server::runner::sweep_once(&state);
+
+    assert_eq!(web.0.lock().unwrap().len(), 1, "only call_user rings again");
+    assert_eq!(w.push.seen().last().unwrap().1.body, "missed you; the essay when you can");
 }
 
 #[tokio::test]

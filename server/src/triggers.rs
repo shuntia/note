@@ -34,8 +34,6 @@ pub const HELD_WAIT_MIN: u32 = 20;
 pub const QUESTION_WAIT_MIN: u32 = 15;
 /// A parked call not yet answered, missed, declined or failed.
 const RINGING: &str = "ringing";
-const MAX_CALL_LINES: usize = 12;
-const MAX_CALL_LINE_BYTES: usize = 240;
 /// How long a fired trigger whose session never decided waits before it is
 /// tried again, and how many tries it gets in all.
 pub const RETRY_AFTER_MIN: i64 = 10;
@@ -1019,6 +1017,15 @@ pub fn reclaim<S: std::hash::BuildHasher>(
     Ok(())
 }
 
+/// What a parked session waits on. Only a wait on a call that rang drops the
+/// ring its wake-up was laid with: whatever it says next goes as a message.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Wait {
+    Message,
+    Rang,
+    Held,
+}
+
 /// Parks a session for up to `min` minutes: an event in `thread` resumes it at
 /// the end of the wait, or as soon as `wait_ended` says so. A `say` waits for
 /// the user to write or move; a `call` for the call's outcome alone
@@ -1031,7 +1038,7 @@ pub fn pause(
     thread: i64,
     said: &str,
     min: u32,
-    call: bool,
+    call: Wait,
     paused: &crate::agent::Paused,
     now: jiff::Timestamp,
 ) -> Result<Option<i64>> {
@@ -1048,15 +1055,16 @@ pub fn pause(
     }
     let plan_id = crate::plan::ensure(conn, config_dir, &fired.username, fired.user_id, date)?;
     let l = Lang::for_user(config_dir, &fired.username);
-    let prompt = if call { mt::call_await_prompt(l, said) } else { mt::await_prompt(l, said) };
+    let on_call = call != Wait::Message;
+    let prompt = if on_call { mt::call_await_prompt(l, said) } else { mt::await_prompt(l, said) };
     let wall = local.strftime("%H:%M").to_string();
     let tx = conn.unchecked_transaction()?;
     let id = insert(&tx, plan_id, &wall, &prompt, AWAIT_ORIGIN, None, Some(thread), None, now)?;
     tx.execute(
         "INSERT INTO paused_sessions (event_id, session, call) VALUES (?1, ?2, ?3)",
-        (id, serde_json::to_string(paused)?, call.then_some(RINGING)),
+        (id, serde_json::to_string(paused)?, on_call.then_some(RINGING)),
     )?;
-    if fired.channel == crate::channels::RING_CHANNEL {
+    if fired.channel == crate::channels::RING_CHANNEL && call != Wait::Rang {
         set_ring(&tx, id)?;
     }
     tx.commit()?;
@@ -1096,24 +1104,6 @@ fn call_wait(conn: &Connection, event_id: i64) -> rusqlite::Result<Option<CallWa
         .optional()?
         .flatten();
     Ok(raw.map(|raw| serde_json::from_str(&raw).map_or(CallWait::Ringing, CallWait::Known)))
-}
-
-/// The last lines said on call `call_id`, oldest first, each marked by who said it.
-fn said_on_call(conn: &Connection, call_id: &str) -> rusqlite::Result<Vec<String>> {
-    let mut stmt = conn.prepare(
-        "SELECT m.role, m.content FROM talk_messages m JOIN voice_calls c ON c.conversation_id = m.conversation_id
-         WHERE c.id = ?1 AND m.created_at >= c.created_at AND m.role IN ('user', 'assistant') AND m.content != ''
-         ORDER BY m.created_at DESC, m.id DESC LIMIT ?2",
-    )?;
-    let mut lines: Vec<String> = stmt
-        .query_map((call_id, MAX_CALL_LINES as i64), |r| {
-            let (role, content): (String, String) = (r.get(0)?, r.get(1)?);
-            let who = if role == "user" { "user" } else { "you" };
-            Ok(format!("{who}: {}", crate::talk::clip(content.trim(), MAX_CALL_LINE_BYTES)))
-        })?
-        .collect::<rusqlite::Result<_>>()?;
-    lines.reverse();
-    Ok(lines)
 }
 
 /// A parked session and the context as it stood once it parked, so the resumed
@@ -1207,10 +1197,10 @@ pub fn wait_ended(conn: &Connection, user_id: i64, event_id: i64) -> rusqlite::R
     Ok(None)
 }
 
-/// The wait's result once the session resumes: how the call it parked on went
-/// and what was said on it, or what ended a message's wait and what the user
-/// wrote; and what moved in the context since it began.
-fn wait_result(ended: Option<WaitEnd>, call: Option<&CallWait>, on_call: &[String], replies: &[String], changed: &str) -> String {
+/// The wait's result once the session resumes: how the call it parked on went,
+/// or what ended a message's wait; what the user wrote; and what moved in the
+/// context since it began.
+fn wait_result(ended: Option<WaitEnd>, call: Option<&CallWait>, replies: &[String], changed: &str) -> String {
     use crate::channels::calling::CallOutcome;
     let known = match call {
         Some(CallWait::Known(o)) => Some(o),
@@ -1225,14 +1215,12 @@ fn wait_result(ended: Option<WaitEnd>, call: Option<&CallWait>, on_call: &[Strin
     match known {
         Some(CallOutcome::Failed { reason }) => out["reason"] = reason.as_str().into(),
         Some(CallOutcome::Held { reason }) => out["call"] = format!("Held: {reason}").into(),
-        Some(CallOutcome::Answered { .. }) if !on_call.is_empty() => out["on_the_call"] = on_call.into(),
         _ => {}
     }
     if call == Some(&CallWait::Ringing) {
         out["call"] = "no word of how the call went came back".into();
     }
-    let answered = matches!(known, Some(CallOutcome::Answered { .. }));
-    if !replies.is_empty() && !answered {
+    if !replies.is_empty() {
         out["replies"] = replies.into();
     }
     if !changed.is_empty() {
@@ -1259,20 +1247,14 @@ fn resumed(
     ended: Option<WaitEnd>,
     now: jiff::Timestamp,
 ) -> (Vec<crate::providers::Message>, Vec<String>) {
-    let (call, on_call, replies) = {
+    let (call, replies) = {
         let conn = state.db();
         let call = call_wait(&conn, ev.event_id).ok().flatten();
-        let on_call = match &call {
-            Some(CallWait::Known(crate::channels::calling::CallOutcome::Answered { call_id })) => {
-                said_on_call(&conn, call_id).unwrap_or_default()
-            }
-            _ => Vec::new(),
-        };
         let replies = written_since(&conn, fired.user_id, ev.created_at.as_deref().unwrap_or_default()).unwrap_or_default();
         if ended != Some(WaitEnd::Call) {
             let _ = crate::follow_up::wait_over(&conn, ev.event_id, ended, now);
         }
-        (call, on_call, replies)
+        (call, replies)
     };
     let changed = picture(state, fired.user_id, &fired.username, now)
         .map(|fresh| {
@@ -1280,7 +1262,7 @@ fn resumed(
             crate::context::delta(&was, &is, MAX_DELTA_BYTES)
         })
         .unwrap_or_default();
-    (parked.paused.answered(&wait_result(ended, call.as_ref(), &on_call, &replies, &changed)), replies)
+    (parked.paused.answered(&wait_result(ended, call.as_ref(), &replies, &changed)), replies)
 }
 
 /// `context` without the lines about the wait's own event, whose firing is
@@ -1379,10 +1361,18 @@ pub fn fire(state: &crate::AppState, fired: &crate::runner::FiredEvent) {
             None
         };
         let ended = parked.as_ref().and_then(|_| wait_ended(&conn, fired.user_id, ev.event_id).ok().flatten());
-        if ended == Some(WaitEnd::Reply) {
-            let _ = crate::follow_up::wait_over(&conn, ev.event_id, Some(WaitEnd::Reply), now);
+        let answered_call = ended == Some(WaitEnd::Call)
+            && matches!(
+                call_wait(&conn, ev.event_id),
+                Ok(Some(CallWait::Known(crate::channels::calling::CallOutcome::Answered { .. })))
+            );
+        if ended == Some(WaitEnd::Reply) || answered_call {
+            let why = if answered_call { "settled on the call" } else { "answered in chat" };
+            if !answered_call {
+                let _ = crate::follow_up::wait_over(&conn, ev.event_id, ended, now);
+            }
             let _ = close(&conn, ev.event_id, "done", now);
-            let _ = crate::log::record(&conn, Some(fired.user_id), "trigger_quiet", &format!("event {}: answered in chat", ev.event_id));
+            let _ = crate::log::record(&conn, Some(fired.user_id), "trigger_quiet", &format!("event {}: {why}", ev.event_id));
             drop(conn);
             state.hub.broadcast_changed(fired.user_id);
             return;
@@ -1534,6 +1524,13 @@ pub fn fire(state: &crate::AppState, fired: &crate::runner::FiredEvent) {
         asked
     };
     let waits = wait_min.zip(out.paused.as_ref());
+    let wait = if rings {
+        Wait::Rang
+    } else if held.is_some() {
+        Wait::Held
+    } else {
+        Wait::Message
+    };
     let parked_at = jiff::Timestamp::now();
     let mut parks = None;
     settle_all("done");
@@ -1541,7 +1538,7 @@ pub fn fire(state: &crate::AppState, fired: &crate::runner::FiredEvent) {
         let conn = state.db();
         let landed = record_said(&conn, fired, lang, &text, now, resumed.is_some());
         if let (Ok(thread), Some((min, paused))) = (&landed, waits) {
-            match pause(&conn, &state.config_dir, fired, *thread, &text, min, rings || held.is_some(), paused, parked_at) {
+            match pause(&conn, &state.config_dir, fired, *thread, &text, min, wait, paused, parked_at) {
                 Ok(Some(id)) => {
                     parks = Some(id);
                     let what = if rings { "waits on the call".to_string() } else { format!("waits {min} min for an answer") };
@@ -2085,7 +2082,7 @@ mod tests {
         };
         let paused = crate::agent::Paused { messages: vec![], call_id: "c1".into(), skipped: vec!["c2".into()] };
         let now = at("2026-09-17T09:00:00Z");
-        let id = pause(&conn, tmp.path(), &fired, checkin, "start the essay", 15, false, &paused, now).unwrap().unwrap();
+        let id = pause(&conn, tmp.path(), &fired, checkin, "start the essay", 15, Wait::Message, &paused, now).unwrap().unwrap();
         let ev = read(&conn, id).unwrap().unwrap();
         assert_eq!((ev.wall_time.as_str(), ev.conversation_id, ev.origin.as_str()), ("09:15", Some(checkin), AWAIT_ORIGIN));
         assert_eq!(spent(&conn, uid, date()).unwrap(), 0, "a wait is off the budget");
@@ -2098,7 +2095,7 @@ mod tests {
 
         let back = parked(&conn, id).unwrap().unwrap();
         assert!(parked(&conn, id).unwrap().is_some(), "it stays parked until the resumed session decides");
-        let messages = back.paused.answered(&wait_result(None, None, &[], &[], ""));
+        let messages = back.paused.answered(&wait_result(None, None, &[], ""));
         assert!(matches!(&messages[0], crate::providers::Message::ToolResult { call_id, content, is_error: false }
             if call_id == "c1" && content.contains("Timed out")));
         assert!(matches!(&messages[1], crate::providers::Message::ToolResult { call_id, is_error: true, .. } if call_id == "c2"));
@@ -2106,16 +2103,16 @@ mod tests {
         assert!(parked(&conn, id).unwrap().is_none(), "a session resumes once");
 
         for _ in 1..MAX_AWAITS_PER_DAY {
-            pause(&conn, tmp.path(), &fired, checkin, "x", 15, false, &paused, now).unwrap().unwrap();
+            pause(&conn, tmp.path(), &fired, checkin, "x", 15, Wait::Message, &paused, now).unwrap().unwrap();
         }
-        assert_eq!(pause(&conn, tmp.path(), &fired, checkin, "x", 15, false, &paused, now).unwrap(), None);
+        assert_eq!(pause(&conn, tmp.path(), &fired, checkin, "x", 15, Wait::Message, &paused, now).unwrap(), None);
     }
 
     fn waiting_for(conn: &Connection, tmp: &tempfile::TempDir, uid: i64) -> i64 {
         let checkin = crate::talk::create(conn, uid, "check-in", at("2026-09-17T08:00:00Z")).unwrap();
         let fired = crate::runner::FiredEvent { user_id: uid, username: "aki".into(), kind: KIND.into(), ..Default::default() };
         let paused = crate::agent::Paused { messages: vec![], call_id: "c1".into(), skipped: vec![] };
-        pause(conn, tmp.path(), &fired, checkin, "start the essay", 15, false, &paused, at("2026-09-17T09:00:00Z")).unwrap().unwrap()
+        pause(conn, tmp.path(), &fired, checkin, "start the essay", 15, Wait::Message, &paused, at("2026-09-17T09:00:00Z")).unwrap().unwrap()
     }
 
     #[test]
@@ -2139,7 +2136,7 @@ mod tests {
         assert_eq!(wait_ended(&conn, uid, id).unwrap(), Some(WaitEnd::TaskDone), "a finished task outranks the rest");
 
         let result: serde_json::Value =
-            serde_json::from_str(&wait_result(Some(WaitEnd::TaskDone), None, &[], &[], "# Tasks\n+ - essay (done)\n")).unwrap();
+            serde_json::from_str(&wait_result(Some(WaitEnd::TaskDone), None, &[], "# Tasks\n+ - essay (done)\n")).unwrap();
         assert_eq!(
             result,
             serde_json::json!({ "result": ACTED, "ended_by": "task_done", "changed": "# Tasks\n+ - essay (done)\n" })
