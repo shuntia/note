@@ -194,6 +194,23 @@ pub fn nightly_run_in(l: Lang, at: &str, until: &str) -> String {
     }
 }
 
+pub fn working_now(l: Lang, title: &str, since: &str, planned_min: Option<i64>, paused: bool) -> String {
+    let mut s = match l {
+        Lang::En => format!("Working on {title:?} since {since}"),
+        Lang::Ja => format!("作業中: {title:?}、{since}から"),
+    };
+    if let Some(min) = planned_min {
+        s.push_str(&match l {
+            Lang::En => format!(", planned {min} min"),
+            Lang::Ja => format!("、予定{min}分"),
+        });
+    }
+    if paused {
+        s.push_str(l.of(", paused", "、一時停止中"));
+    }
+    s
+}
+
 pub fn quiet_until(l: Lang, end: &str, title: &str) -> String {
     match l {
         Lang::En => format!("Quiet until {end}: {title}"),
@@ -262,18 +279,6 @@ pub fn silent(l: Lang) -> &'static str {
     l.of(", silent", "、無音")
 }
 
-pub fn status_counts(l: Lang, n: [usize; 5]) -> String {
-    let [pending, fired, done, dropped, snoozed] = n;
-    match l {
-        Lang::En => format!(
-            "{pending} pending, {fired} fired, {done} done, {dropped} dropped, {snoozed} snoozed"
-        ),
-        Lang::Ja => format!(
-            "pending {pending}件、fired {fired}件、done {done}件、dropped {dropped}件、snoozed {snoozed}件"
-        ),
-    }
-}
-
 pub fn wakes_today(l: Lang) -> &'static str {
     l.of(
         "Wake-ups waiting today (wake_save changes one by id):\n",
@@ -326,19 +331,6 @@ pub fn triggers_later(l: Lang, n: usize, date: &str, at: &str) -> String {
     match l {
         Lang::En => format!("Later wake-ups: {n}, the next on {date} at {at}"),
         Lang::Ja => format!("それ以降の目覚め: {n}件、次は{date} {at}"),
-    }
-}
-
-pub fn tomorrow_plan(l: Lang, tomorrow: jiff::civil::Date, generated: bool) -> String {
-    match l {
-        Lang::En => format!(
-            "Tomorrow's plan, {tomorrow}: {}\n\n",
-            if generated { "generated" } else { "not generated yet" }
-        ),
-        Lang::Ja => format!(
-            "明日の予定、{tomorrow}: {}\n\n",
-            if generated { "作成済み" } else { "未作成" }
-        ),
     }
 }
 

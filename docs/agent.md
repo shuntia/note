@@ -251,16 +251,19 @@ carries, in order:
 3. A block rebuilt from the database on every call: the real-time line
    (weekday, local time, timezone and UTC offset, UTC instant, part of day);
    where the day stands against its first and last planned event and the
-   nightly run; today's plan, only what is still pending, snoozed or fired, the
-   current and next waiting item marked and every status counted; today's and
+   nightly run; the open work session, if any (title, start, planned length,
+   paused); today's plan, only what is still pending, snoozed or fired, the
+   current and next waiting item marked; today's and
    tomorrow's waiting wake-ups apart (`18:57 e844 "note" · ring · cancel on
    reply`); Now tasks with their steps and the Later list (at most ten titles,
    led by the nearest deadline), each line carrying its deadline; how much is
    due inside three days; what was finished today; today's run order (the
    first 12 items); `# Working memory`, below; the latest debrief in
-   excerpt; whether tomorrow is planned; settings that shape advice and the
-   live memory-fact count; the last ten user-meaningful `event_log` rows
-   (deliveries, sessions, tokens, admin and security rows left out). Titles,
+   excerpt, unless the same night's notes are shown; settings that shape
+   advice and the live memory-fact count; the last ten user-meaningful
+   `event_log` rows (deliveries, sessions, tokens, admin and security rows left
+   out, and rows another section restates: wake-up changes, work-session
+   rounds, started blocks, held rings). Titles,
    states, durations and step titles only: descriptions and notes never reach
    the prompt. The block is held under 6 KiB plus the working memory by
    shortening the Later list, then the debrief, then the activity tail, and

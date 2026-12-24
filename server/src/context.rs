@@ -271,14 +271,12 @@ pub fn assemble_from(
         working_section(l, &active_notes, &upcoming_notes, ucfg.tuning.working_memory_cap() as usize, &tz);
 
     let quiet = crate::calendar::quiet_window(conn, user_id, &tz, now)?;
+    let session = crate::triggers::open_work_session(conn, user_id)?;
     let calendar = crate::calendar::occurrences(conn, user_id, today)?;
 
     let nightly_time = ucfg.features(&category).nightly.then_some(ucfg.nightly_time.as_str());
-    let now_s = now_section(l, &local, &tz_label, now, &events, now_min, nightly_time, quiet.as_ref());
-    let mut plan_s = plan_section(
-        l,
-        &events, &calendar, now_min, tomorrow, crate::plan::exists(conn, user_id, tomorrow)?,
-    );
+    let now_s = now_section(l, &local, &tz_label, now, &events, now_min, nightly_time, quiet.as_ref(), session.as_ref());
+    let mut plan_s = plan_section(l, &events, &calendar, now_min);
     plan_s.push_str(&wakes_ahead(l, conn, user_id, today, tomorrow)?);
     let settings_s = mt::settings(
         l,
@@ -299,7 +297,10 @@ pub fn assemble_from(
         s.push_str(&tasks_section(l, &now_tasks, &later, done_today, caps.later, soon_days, &tz, today, now));
         s.push_str(&order_section(l, &order));
         s.push_str(&working_s);
-        s.push_str(&debrief_section(l, debrief.as_ref(), today, caps.debrief));
+        let restated = caps.notes && notes.as_ref().zip(debrief.as_ref()).is_some_and(|(n, d)| n.0 >= d.0);
+        if !restated {
+            s.push_str(&debrief_section(l, debrief.as_ref(), today, caps.debrief));
+        }
         s.push_str(&settings_s);
         s.push_str(&activity_section(l, &activity, &tz, caps.activity));
         s
@@ -338,6 +339,7 @@ fn now_section(
     now_min: i64,
     nightly_time: Option<&str>,
     quiet: Option<&crate::calendar::QuietWindow>,
+    session: Option<&crate::triggers::WorkSession>,
 ) -> String {
     let mut s = format!("\n{}", mt::now_heading(l));
     let _ = writeln!(
@@ -374,6 +376,13 @@ fn now_section(
     }
     if let Some(q) = quiet {
         let _ = writeln!(s, "{}", mt::quiet_until(l, &q.end, &flat(&q.title)));
+    }
+    if let Some(w) = session {
+        let since = w
+            .started_at
+            .parse::<jiff::Timestamp>()
+            .map_or_else(|_| w.started_at.clone(), |t| t.to_zoned(local.time_zone().clone()).strftime("%H:%M").to_string());
+        let _ = writeln!(s, "{}", mt::working_now(l, &flat(&w.title), &since, w.planned_min, w.paused));
     }
     s
 }
@@ -455,8 +464,6 @@ fn plan_section(
     events: &[crate::plan::PlanEvent],
     calendar: &[crate::calendar::Occurrence],
     now_min: i64,
-    tomorrow: jiff::civil::Date,
-    tomorrow_planned: bool,
 ) -> String {
     let mut s = String::from(mt::plan_heading(l));
     s.push_str(&calendar_lines(l, calendar));
@@ -505,15 +512,7 @@ fn plan_section(
             );
         }
     }
-    if !events.is_empty() {
-        let n = |status: &str| events.iter().filter(|e| e.status == status).count();
-        let _ = writeln!(
-            s,
-            "{}",
-            mt::status_counts(l, [n("pending"), n("fired"), n("done"), n("dropped"), n("snoozed")]),
-        );
-    }
-    s.push_str(&mt::tomorrow_plan(l, tomorrow, tomorrow_planned));
+    s.push('\n');
     s
 }
 
@@ -798,8 +797,10 @@ fn debrief_section(l: Lang, row: Option<&(String, String)>, today: jiff::civil::
 }
 
 /// Drops rows another section already shows: wake-up changes, which the order
-/// and plan carry; order changes, while the order is shown; and a trigger's
-/// firing, once what it said or why it stayed quiet is there.
+/// and plan carry; work-session rounds and started blocks, which Now and the
+/// plan carry; held rings, which their call outcome restates; order changes,
+/// while the order is shown; and a trigger's firing, once what it said or why
+/// it stayed quiet is there.
 fn without_restated(rows: Vec<(String, String, String)>, order_shown: bool) -> Vec<(String, String, String)> {
     let event_of = |detail: &str| -> Option<String> {
         let rest = detail.strip_prefix("event ")?;
@@ -813,7 +814,7 @@ fn without_restated(rows: Vec<(String, String, String)>, order_shown: bool) -> V
         .collect();
     rows.into_iter()
         .filter(|(_, kind, detail)| match kind.as_str() {
-            "wake_change" => false,
+            "wake_change" | "session_round" | "session_break" | "block_started" | "ring_held" => false,
             "order_changed" => !order_shown,
             "event_fired" => !event_of(detail).is_some_and(|id| answered.contains(&id)),
             _ => true,
@@ -1463,7 +1464,7 @@ mod tests {
     }
 
     #[test]
-    fn the_plan_counts_every_status() {
+    fn the_plan_lists_only_what_is_still_open() {
         let tmp = cfg_dir();
         let (conn, uid) = user();
         plan_today(&conn, uid, vec![
@@ -1474,7 +1475,6 @@ mod tests {
             conn.execute("UPDATE events SET status = ?1 WHERE kind = ?2", (status, kind)).unwrap();
         }
         let out = assemble(&conn, tmp.path(), tmp.path(), uid, "aki", now_ts()).unwrap();
-        assert!(out.contains("1 pending, 1 fired, 1 done, 1 dropped, 1 snoozed"), "{out}");
         assert!(!out.contains("- 07:00-07:15 a") && !out.contains("- 08:00-08:15 b"), "done and dropped only count: {out}");
         assert!(out.contains("- 09:00-09:15 c [snoozed]") && out.contains("- 10:00-10:15 d [fired] routine via push"), "{out}");
     }
@@ -1508,7 +1508,6 @@ mod tests {
         assert!(!out.contains("old check") && !out.contains("dropped check"), "{out}");
         assert!(!out.contains("trigger ["), "a wake-up is no block or routine: {out}");
         assert!(!out.contains("meds [done]") && out.contains("checkin [pending]"), "{out}");
-        assert!(out.contains("3 pending, 0 fired, 2 done, 1 dropped, 0 snoozed"), "{out}");
     }
 
     #[test]
@@ -1735,17 +1734,66 @@ mod tests {
     }
 
     #[test]
-    fn tomorrows_plan_is_flagged_once_it_exists() {
+    fn an_open_work_session_is_part_of_now() {
         let tmp = cfg_dir();
         let (conn, uid) = user();
         let out = assemble(&conn, tmp.path(), tmp.path(), uid, "aki", now_ts()).unwrap();
-        assert!(out.contains("Tomorrow's plan, 2026-09-01: not generated yet"), "{out}");
+        assert!(!out.contains("Working on"), "{out}");
 
-        let tmpl = crate::templates::Template { events: vec![routine("meds", "08:00")] };
-        let date: jiff::civil::Date = "2026-09-01".parse().unwrap();
-        crate::plan::generate(&conn, uid, &tmpl, date).unwrap();
+        conn.execute(
+            "INSERT INTO work_sessions (user_id, title, planned_min, started_at) VALUES (?1, 'essay', 80, '2026-08-31T11:10:00Z')",
+            [uid],
+        )
+        .unwrap();
         let out = assemble(&conn, tmp.path(), tmp.path(), uid, "aki", now_ts()).unwrap();
-        assert!(out.contains("Tomorrow's plan, 2026-09-01: generated"), "{out}");
+        let now = &out[out.find("# Now").expect(&out)..];
+        assert!(now.contains("Working on \"essay\" since 20:10, planned 80 min"), "{now}");
+
+        conn.execute("UPDATE work_sessions SET paused_at = '2026-08-31T11:50:00Z'", []).unwrap();
+        let out = assemble(&conn, tmp.path(), tmp.path(), uid, "aki", now_ts()).unwrap();
+        assert!(out.contains("planned 80 min, paused"), "{out}");
+    }
+
+    #[test]
+    fn the_debrief_gives_way_to_the_same_nights_notes() {
+        let tmp = cfg_dir();
+        let (conn, uid) = user();
+        conn.execute(
+            "INSERT INTO debriefs (user_id, date, content, created_at) VALUES (?1, '2026-08-30', 'DEBRIEF', 't')",
+            [uid],
+        )
+        .unwrap();
+        let out = assemble(&conn, tmp.path(), tmp.path(), uid, "aki", now_ts()).unwrap();
+        assert!(out.contains("DEBRIEF"), "{out}");
+
+        notes(&tmp, "2026-08-30", "the essay first");
+        let out = assemble(&conn, tmp.path(), tmp.path(), uid, "aki", now_ts()).unwrap();
+        assert!(out.contains("the essay first") && !out.contains("DEBRIEF"), "{out}");
+    }
+
+    #[test]
+    fn activity_leaves_out_rows_now_and_the_plan_already_carry() {
+        let row = |kind: &str, detail: &str| ("t".to_string(), kind.to_string(), detail.to_string());
+        let kept = without_restated(
+            vec![
+                row("session_round", "session 3 round 2"),
+                row("session_break", "session 3 round 1"),
+                row("block_started", "event 9 holds \"essay\""),
+                row("ring_held", "event 8: busy"),
+                row("call_outcome", "event 8: Held: busy"),
+            ],
+            false,
+        );
+        assert_eq!(kept, vec![row("call_outcome", "event 8: Held: busy")]);
+    }
+
+    #[test]
+    fn the_plan_says_nothing_of_tomorrow_or_status_counts() {
+        let tmp = cfg_dir();
+        let (conn, uid) = user();
+        plan_today(&conn, uid, vec![routine("meds", "08:00")]);
+        let out = assemble(&conn, tmp.path(), tmp.path(), uid, "aki", now_ts()).unwrap();
+        assert!(!out.contains("Tomorrow's plan") && !out.contains(" pending, "), "{out}");
     }
 
     #[test]
